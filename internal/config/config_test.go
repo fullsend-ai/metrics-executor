@@ -244,6 +244,24 @@ func TestLoad_ScriptTimeout(t *testing.T) {
 	}
 }
 
+func TestLoad_PullJSONBlockPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"", true},
+		{"true", true},
+		{"false", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("PULL_JSON_BLOCK_PRIVATE", tc.value)
+			if got := Load().PullJSONBlockPrivate; got != tc.want {
+				t.Errorf("PullJSONBlockPrivate = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPullJSONRootCAs(t *testing.T) {
 	cert, _, err := generateSelfSignedCA()
 	if err != nil {

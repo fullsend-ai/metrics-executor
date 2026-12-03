@@ -38,7 +38,7 @@ single Go binary. Both database connections are read-only.
 | `internal/store/` | Workflow store — reads definitions (scripts, queries, settings) from the metrics definitions database |
 | `internal/cache/` | In-memory workflow definition cache, refreshed every `REFRESH_INTERVAL_SECONDS` |
 | `internal/engine/` | Execution pipeline — JS transforms (goja) + SQL queries against DevLake + optional `pullJSONURL` fetch (`pulljson.go`) |
-| `internal/netguard/` | Outbound HTTP guard for workflow-supplied URLs (blocks link-local/metadata; private when `PULL_JSON_BLOCK_PRIVATE=true`) |
+| `internal/netguard/` | Outbound HTTP guard for workflow-supplied URLs (blocks link-local/metadata and private addresses by default) |
 | `internal/logging/` | Structured logging (`log/slog`) helpers |
 | `internal/server/` | HTTP server, handlers, request logging middleware |
 | `docs/` | Workflow specification and design docs |

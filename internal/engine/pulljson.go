@@ -76,9 +76,10 @@ func checkPullJSONURL(raw string) error {
 }
 
 const (
-	pullJSONCacheTTL = 5 * time.Minute
-	pullJSONTimeout  = 20 * time.Second
-	pullJSONMaxBytes = 20 << 20
+	pullJSONCacheTTL      = 5 * time.Minute
+	pullJSONTimeout       = 20 * time.Second
+	pullJSONMaxBytes      = 20 << 20
+	pullJSONCacheMaxBytes = 64 << 20
 )
 
 type pullJSONEntry struct {
@@ -98,16 +99,19 @@ type jsonPuller struct {
 	ttl    time.Duration
 	now    func() time.Time
 
-	mu      sync.Mutex
-	entries map[string]*pullJSONEntry
+	mu            sync.Mutex
+	entries       map[string]*pullJSONEntry
+	cacheBytes    int
+	maxCacheBytes int
 }
 
 func newJSONPuller(allowPrivate bool, rootCAs *x509.CertPool) *jsonPuller {
 	return &jsonPuller{
-		client:  netguard.Client(pullJSONTimeout, allowPrivate, rootCAs),
-		ttl:     pullJSONCacheTTL,
-		now:     time.Now,
-		entries: make(map[string]*pullJSONEntry),
+		client:        netguard.Client(pullJSONTimeout, allowPrivate, rootCAs),
+		ttl:           pullJSONCacheTTL,
+		now:           time.Now,
+		entries:       make(map[string]*pullJSONEntry),
+		maxCacheBytes: pullJSONCacheMaxBytes,
 	}
 }
 
@@ -153,10 +157,13 @@ func (p *jsonPuller) fetch(ctx context.Context, url, bearerToken string) ([]byte
 
 	p.mu.Lock()
 	e.body, e.err, e.expires = body, err, p.now().Add(p.ttl)
-	if err != nil && p.entries[cacheKey] == e {
-		delete(p.entries, cacheKey)
-	}
 	close(e.ready)
+	if err != nil {
+		p.deleteLocked(cacheKey, e)
+	} else {
+		p.cacheBytes += len(body)
+		p.evictLocked()
+	}
 	p.mu.Unlock()
 	return body, err
 }
@@ -180,11 +187,39 @@ func (p *jsonPuller) pruneLocked(now time.Time) {
 		select {
 		case <-e.ready:
 			if !now.Before(e.expires) {
-				delete(p.entries, url)
+				p.deleteLocked(url, e)
 			}
 		default:
 		}
 	}
+}
+
+func (p *jsonPuller) evictLocked() {
+	for p.cacheBytes > p.maxCacheBytes {
+		var oldestKey string
+		var oldest *pullJSONEntry
+		for key, entry := range p.entries {
+			select {
+			case <-entry.ready:
+				if oldest == nil || entry.expires.Before(oldest.expires) {
+					oldestKey, oldest = key, entry
+				}
+			default:
+			}
+		}
+		if oldest == nil {
+			return
+		}
+		p.deleteLocked(oldestKey, oldest)
+	}
+}
+
+func (p *jsonPuller) deleteLocked(key string, entry *pullJSONEntry) {
+	if p.entries[key] != entry {
+		return
+	}
+	delete(p.entries, key)
+	p.cacheBytes -= len(entry.body)
 }
 
 func (p *jsonPuller) get(ctx context.Context, url, bearerToken string) ([]byte, error) {

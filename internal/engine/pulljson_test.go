@@ -96,6 +96,28 @@ func TestJSONPullerErrorsNotCached(t *testing.T) {
 	}
 }
 
+func TestJSONPullerEvictsResponsesOverCacheBudget(t *testing.T) {
+	srv, _ := jsonServer(t, `{"value":"cached"}`, http.StatusOK)
+	p := newJSONPuller(true, nil)
+	p.maxCacheBytes = len(`{"value":"cached"}`)
+
+	if _, err := p.Pull(context.Background(), srv.URL+"/one", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Pull(context.Background(), srv.URL+"/two", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cacheBytes > p.maxCacheBytes {
+		t.Fatalf("cache size = %d, budget = %d", p.cacheBytes, p.maxCacheBytes)
+	}
+	if len(p.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(p.entries))
+	}
+}
+
 func TestJSONPullerBlocksLoopbackByDefault(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")
@@ -107,6 +129,43 @@ func TestJSONPullerBlocksLoopbackByDefault(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatal("refused URL must not be contacted")
+	}
+}
+
+func TestExecute_CancellationDoesNotWaitForPullJSON(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true))
+	done := make(chan error, 1)
+	go func() {
+		_, err := eng.Execute(ctx, &store.Workflow{
+			OutputScript: `({})`,
+			Settings:     `{"pullJSONURL":"` + srv.URL + `"}`,
+		}, map[string]any{})
+		done <- err
+	}()
+
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("Execute error = %v, want context canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Execute waited for the detached JSON fetch")
 	}
 }
 

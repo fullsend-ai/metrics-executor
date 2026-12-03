@@ -239,7 +239,7 @@ SQL queries are unaffected: a workflow can use `pullJSONURL`, SQL queries, or bo
 - Responses are cached in memory per URL and bearer-token value for about **5 minutes**, so metrics on the same dashboard share one fetch. Concurrent requests for the same URL and token wait for a single in-flight fetch. Failed fetches are not cached.
 - Each execution decodes its own copy, so an output script that modifies `pulledJSON` doesn't affect other requests.
 - The response must be valid JSON with a 2xx status, at most 20 MiB, and arrive within 20 seconds. Otherwise the request fails with `500` and a `pull_json:` error.
-- Link-local (cloud metadata), multicast and unspecified addresses are always refused. Private and loopback addresses are allowed unless `PULL_JSON_BLOCK_PRIVATE=true`. The check runs on the dialed address, so redirects and DNS changes can't bypass it.
+- Link-local (cloud metadata), multicast, unspecified, private, and loopback addresses are refused by default. Set `PULL_JSON_BLOCK_PRIVATE=false` only when a private endpoint is required. The check runs on the dialed address, so redirects and DNS changes can't bypass it.
 - Invalid settings JSON fails the request with a `settings:` error.
 - `pulledJSON` is only available to the output transform, not to the input transform or as an SQL named parameter. The URL is static. A literal bearer token is stored in the workflow definition; prefer an `@token-key` reference managed in the dashboard. The executor reads referenced values directly from the shared configuration database. If the dashboard encrypts tokens, set its matching `CONFIG_ENCRYPTION_KEY` on this service.
 
@@ -303,7 +303,7 @@ Response `500`: execution error with `{"error": "..."}`.
 | `PORT` | `7070` | HTTP listen port |
 | `REFRESH_INTERVAL_SECONDS` | `60` | How often to re-read workflow definitions from the database |
 | `SCRIPT_TIMEOUT_SECONDS` | `30` | Maximum run time of a single input or output transform |
-| `PULL_JSON_BLOCK_PRIVATE` | `false` | Refuse `settings.pullJSONURL` targets that resolve to private or loopback addresses (allowed by default) |
+| `PULL_JSON_BLOCK_PRIVATE` | `true` | Refuse `settings.pullJSONURL` targets that resolve to private or loopback addresses |
 | `PULL_JSON_CA_PATH` | | Optional PEM bundle appended to system roots for `settings.pullJSONURL` requests |
 | `WORKFLOWS_BASE_URL` | `http://localhost:<PORT>` | Base URL shown in the editor for the live endpoint |
 | `DASHBOARD_DB_HOST` | `localhost` | Dashboard database host (read-only) |

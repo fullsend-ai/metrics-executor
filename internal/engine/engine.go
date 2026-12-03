@@ -49,8 +49,8 @@ func WithScriptTimeout(d time.Duration) Option {
 	return func(e *Engine) { e.scriptTimeout = d }
 }
 
-// WithPullJSONAllowPrivate lets settings.pullJSONURL resolve to private or
-// loopback addresses. Allowed by default; PULL_JSON_BLOCK_PRIVATE=true disables it.
+// WithPullJSONAllowPrivate lets workflow-supplied URLs resolve to private or
+// loopback addresses.
 func WithPullJSONAllowPrivate(allow bool) Option {
 	return func(e *Engine) { e.pullJSONAllowPrivate = allow }
 }
@@ -66,7 +66,7 @@ func WithWorkflowTokenResolver(resolver WorkflowTokenResolver) Option {
 }
 
 func New(runner QueryRunner, opts ...Option) *Engine {
-	e := &Engine{runner: runner, scriptTimeout: DefaultScriptTimeout, pullJSONAllowPrivate: true}
+	e := &Engine{runner: runner, scriptTimeout: DefaultScriptTimeout}
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -141,7 +141,12 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 
 	var extra map[string]any
 	if pullCh != nil {
-		pulled := <-pullCh
+		var pulled pullJSONResult
+		select {
+		case pulled = <-pullCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		if pulled.err != nil {
 			logger.ErrorContext(ctx, "pull JSON failed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds(), "error", pulled.err)
 			return nil, fmt.Errorf("pull_json: %w", pulled.err)
@@ -150,7 +155,12 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 		extra = map[string]any{"pulledJSON": pulled.data}
 	}
 	if pullDataCh != nil {
-		pulled := <-pullDataCh
+		var pulled pullDataResult
+		select {
+		case pulled = <-pullDataCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		if pulled.err != nil {
 			logger.ErrorContext(ctx, "pull data failed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds(), "error", pulled.err)
 			return nil, fmt.Errorf("pull_data: %w", pulled.err)

@@ -39,7 +39,7 @@ func TestExecute_PullDataRESTAndContext(t *testing.T) {
 	}))
 	defer server.Close()
 
-	eng := New(&mockRunner{}, WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}))
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}))
 	wf := &store.Workflow{
 		InputScript: `({team: input.team})`,
 		PullDataScript: `
@@ -58,6 +58,37 @@ func TestExecute_PullDataRESTAndContext(t *testing.T) {
 	remote := result.(map[string]any)["remote"].([]any)
 	if len(remote) != 1 || remote[0] != "one" {
 		t.Fatalf("remote = %#v", remote)
+	}
+}
+
+func TestExecute_PullDataInvalidRESTRequestFailsExecution(t *testing.T) {
+	eng := New(&mockRunner{})
+	wf := &store.Workflow{
+		PullDataScript: `rest.request()`,
+		OutputScript:   `({})`,
+	}
+
+	_, err := eng.Execute(context.Background(), wf, map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), "rest.request(method, url, options) requires a method and URL") {
+		t.Fatalf("Execute error = %v", err)
+	}
+}
+
+func TestClonePullDataInput(t *testing.T) {
+	input := map[string]any{
+		"nested": map[string]any{"value": "original"},
+		"items":  []any{map[string]any{"value": "original"}},
+	}
+
+	copy := clonePullDataInput(input)
+	copy["nested"].(map[string]any)["value"] = "changed"
+	copy["items"].([]any)[0].(map[string]any)["value"] = "changed"
+
+	if input["nested"].(map[string]any)["value"] != "original" {
+		t.Fatal("nested map mutation leaked to original input")
+	}
+	if input["items"].([]any)[0].(map[string]any)["value"] != "original" {
+		t.Fatal("nested slice mutation leaked to original input")
 	}
 }
 

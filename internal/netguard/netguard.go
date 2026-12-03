@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"syscall"
 	"time"
 )
@@ -43,20 +42,9 @@ func CheckIP(ip net.IP, allowPrivate bool) error {
 	return nil
 }
 
-func proxyConfigured() bool {
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
-		if os.Getenv(k) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// Transport returns a transport that enforces CheckIP on every dial. When an
-// HTTP proxy is configured the private-address check cannot see the real
-// target; the always-blocked check still applies to the proxy connection.
+// Transport returns a transport that enforces CheckIP on every dial. Proxies
+// are disabled because they prevent enforcing the policy on the final target.
 func Transport(allowPrivate bool, rootCAs *x509.CertPool) *http.Transport {
-	dialAllowPrivate := allowPrivate || proxyConfigured()
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -69,10 +57,11 @@ func Transport(allowPrivate bool, rootCAs *x509.CertPool) *http.Transport {
 			if ip == nil {
 				return fmt.Errorf("unexpected dial address %q", address)
 			}
-			return CheckIP(ip, dialAllowPrivate)
+			return CheckIP(ip, allowPrivate)
 		},
 	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
 	t.DialContext = dialer.DialContext
 	if rootCAs != nil {
 		if t.TLSClientConfig == nil {

@@ -14,7 +14,6 @@ import (
 	"github.com/dop251/goja"
 
 	"github.com/fullsend-ai/metrics-executor/internal/logging"
-	"github.com/fullsend-ai/metrics-executor/internal/netguard"
 )
 
 type pullDataResult struct {
@@ -27,13 +26,42 @@ func (e *Engine) startPullData(ctx context.Context, script string, input map[str
 	if strings.TrimSpace(script) == "" {
 		return nil
 	}
+	input = clonePullDataInput(input)
 	ch := make(chan pullDataResult, 1)
 	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				ch <- pullDataResult{err: fmt.Errorf("pull data panic: %v", recovered)}
+			}
+		}()
 		data, err := runPullDataScript(ctx, script, input, wfName, e.scriptTimeout, e.tokenResolver,
-			netguard.Client(pullJSONTimeout, e.pullJSONAllowPrivate, e.pullJSONRootCAs))
+			e.puller.client)
 		ch <- pullDataResult{context: data, err: err}
 	}()
 	return ch
+}
+
+func clonePullDataInput(input map[string]any) map[string]any {
+	copy := make(map[string]any, len(input))
+	for key, value := range input {
+		copy[key] = clonePullDataValue(value)
+	}
+	return copy
+}
+
+func clonePullDataValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		return clonePullDataInput(value)
+	case []any:
+		copy := make([]any, len(value))
+		for i, item := range value {
+			copy[i] = clonePullDataValue(item)
+		}
+		return copy
+	default:
+		return value
+	}
 }
 
 func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client) (map[string]any, error) {
@@ -85,6 +113,9 @@ func tokenAPI(vm *goja.Runtime, ctx context.Context, tokens WorkflowTokenResolve
 
 func restAPI(vm *goja.Runtime, ctx context.Context, client *http.Client) map[string]func(goja.FunctionCall) goja.Value {
 	request := func(method string, call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			panic(vm.NewTypeError("rest request requires a URL"))
+		}
 		response, err := doRESTRequest(ctx, client, method, call.Argument(0).String(), call.Argument(1).Export())
 		if err != nil {
 			panic(vm.NewGoError(err))
@@ -93,6 +124,9 @@ func restAPI(vm *goja.Runtime, ctx context.Context, client *http.Client) map[str
 	}
 	return map[string]func(goja.FunctionCall) goja.Value{
 		"request": func(call goja.FunctionCall) goja.Value {
+			if len(call.Arguments) < 2 {
+				panic(vm.NewTypeError("rest.request(method, url, options) requires a method and URL"))
+			}
 			return request(call.Argument(0).String(), goja.FunctionCall{Arguments: call.Arguments[1:]})
 		},
 		"get":    func(call goja.FunctionCall) goja.Value { return request(http.MethodGet, call) },

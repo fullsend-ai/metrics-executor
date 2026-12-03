@@ -100,7 +100,8 @@ objects:
               secretKeyRef:
                 name: ${CONFIG_ENCRYPTION_SECRET}
                 key: key
-                optional: true
+          - name: PULL_JSON_BLOCK_PRIVATE
+            value: "true"
           - name: PULL_JSON_CA_PATH
             value: /etc/pki/ca-trust/custom/ca.crt
           

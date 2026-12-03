@@ -54,6 +54,21 @@ func TestClientRefusesLoopbackUnlessAllowed(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestClientRefusesLoopbackWhenProxyConfigured(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:8080")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:8080")
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	if resp, err := Client(5*time.Second, false, nil).Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected loopback to be refused")
+	}
+}
+
 func TestClientUsesCustomRootCAs(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")

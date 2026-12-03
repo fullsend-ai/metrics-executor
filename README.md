@@ -65,7 +65,7 @@ All configuration is via environment variables. See `env.example` for the comple
 | `MAX_CONCURRENT_EXECUTIONS` | `32` | In-flight workflow executions before new requests get `503` |
 | `CORS_ALLOWED_ORIGINS` | `*` | Comma-separated CORS allowlist; `none` disables CORS |
 | `LOG_CLIENT_IP` | `false` | Log the caller IP (personal data; uses the connection address, never `X-Forwarded-For`) |
-| `PULL_JSON_BLOCK_PRIVATE` | `false` | Refuse a workflow's `settings.pullJSONURL` when it resolves to a private or loopback address (allowed by default). Link-local (cloud metadata), multicast and unspecified addresses are always refused |
+| `PULL_JSON_BLOCK_PRIVATE` | `true` | Refuse a workflow's `settings.pullJSONURL` when it resolves to a private or loopback address. Link-local (cloud metadata), multicast and unspecified addresses are always refused |
 | `PULL_JSON_CA_PATH` | | Optional PEM bundle appended to system roots for `settings.pullJSONURL`, for example an egress TLS-inspection CA |
 | `DASHBOARD_DB_HOST` | `localhost` | Definitions (dashboard) database host |
 | `DASHBOARD_DB_PORT` | `3306` | Definitions database port |

@@ -150,7 +150,7 @@ together and verify `govulncheck` is clean.
 | Unauthenticated workflow execution and SQL surface | Medium | By design; SECURITY.md requires network controls and read-only DB roles. Keep `/metrics` non-public. |
 | `SQL SECURITY DEFINER` stored procedures can exceed the read-only account's rights | Medium | Documented in SECURITY.md; audit `CALL` targets before publishing workflows. |
 | goja memory is not capped; timeouts cannot interrupt every native builtin | Medium | Documented; workflow definitions are trusted code. Monitor memory and keep `MAX_CONCURRENT_EXECUTIONS` conservative. |
-| Workflow-controlled outbound HTTP (`settings.pullJSONURL`) | Low | Definitions are trusted; dial-time guard blocks link-local/metadata addresses, and private ones when `PULL_JSON_BLOCK_PRIVATE=true` (allowed by default to match current deployments); 20 MiB / 20 s limits. Add an egress NetworkPolicy where only known hosts should be reachable. |
+| Workflow-controlled outbound HTTP (`settings.pullJSONURL`) | Low | Definitions are trusted; dial-time guard blocks link-local/metadata and private addresses by default; 20 MiB / 20 s limits. Add an egress NetworkPolicy where only known hosts should be reachable. |
 | CORS default `*` | Low | Preserved for compatibility; set `CORS_ALLOWED_ORIGINS` where browsers should not read responses. |
 | No TLS on the listener | Low | Ingress/reverse-proxy termination required; documented. |
 | Database credentials via environment variables | Low | Standard for this deployment; file-based secrets are a future improvement. |

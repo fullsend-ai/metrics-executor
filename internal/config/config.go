@@ -32,7 +32,7 @@ type Config struct {
 	// LogClientIP enables logging of the caller address (personal data).
 	LogClientIP bool
 	// PullJSONBlockPrivate refuses workflow settings.pullJSONURL targets that
-	// resolve to private or loopback addresses (allowed by default).
+	// resolve to private or loopback addresses (blocked by default).
 	PullJSONBlockPrivate bool
 	// PullJSONCAPath is an optional PEM bundle appended to the system roots for
 	// workflow settings.pullJSONURL requests.
@@ -70,7 +70,7 @@ func Load() Config {
 		MaxConcurrentExecutions: envInt("MAX_CONCURRENT_EXECUTIONS", 32),
 		AllowedOrigins:          parseAllowedOrigins(envOr("CORS_ALLOWED_ORIGINS", "*")),
 		LogClientIP:             envBool("LOG_CLIENT_IP", false),
-		PullJSONBlockPrivate:    envBool("PULL_JSON_BLOCK_PRIVATE", false),
+		PullJSONBlockPrivate:    envBool("PULL_JSON_BLOCK_PRIVATE", true),
 		PullJSONCAPath:          envOr("PULL_JSON_CA_PATH", ""),
 		LogLevel:                logging.ParseLevel(envOr("LOG_LEVEL", "INFO")),
 		LogFormat:               envOr("LOG_FORMAT", "json"),

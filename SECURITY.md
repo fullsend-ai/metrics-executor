@@ -60,7 +60,8 @@ Keep the following in mind when deploying `metrics-executor`:
 - **Outbound requests.** A workflow's `settings.pullJSONURL` makes the service
   fetch that URL. Link-local (cloud metadata), multicast and unspecified
   addresses are always refused at dial time. Private and loopback addresses
-  are allowed by default; set `PULL_JSON_BLOCK_PRIVATE=true` to refuse them.
+  are refused by default; set `PULL_JSON_BLOCK_PRIVATE=false` only when a
+  private endpoint is required.
   Restrict pod egress with
   a network policy if workflows should only reach known hosts.
 - **Restrict CORS** with `CORS_ALLOWED_ORIGINS`; the default `*` allows any
