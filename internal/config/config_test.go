@@ -262,6 +262,23 @@ func TestLoad_PullJSONBlockPrivate(t *testing.T) {
 	}
 }
 
+func TestWorkflowTokenAccess(t *testing.T) {
+	access, err := (Config{WorkflowTokenAccessJSON: `{"workflow-a":["token-a","token-b"]}`}).WorkflowTokenAccess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(access) != 1 || len(access["workflow-a"]) != 2 {
+		t.Fatalf("access = %#v", access)
+	}
+
+	if _, err := (Config{WorkflowTokenAccessJSON: `{"":["token-a"]}`}).WorkflowTokenAccess(); err == nil {
+		t.Fatal("expected empty workflow name to fail")
+	}
+	if _, err := (Config{WorkflowTokenAccessJSON: `{`}).WorkflowTokenAccess(); err == nil {
+		t.Fatal("expected invalid JSON to fail")
+	}
+}
+
 func TestPullJSONRootCAs(t *testing.T) {
 	cert, _, err := generateSelfSignedCA()
 	if err != nil {

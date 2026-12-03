@@ -100,6 +100,8 @@ objects:
               secretKeyRef:
                 name: ${CONFIG_ENCRYPTION_SECRET}
                 key: key
+          - name: WORKFLOW_TOKEN_ACCESS
+            value: '${WORKFLOW_TOKEN_ACCESS}'
           - name: PULL_JSON_BLOCK_PRIVATE
             value: "true"
           - name: PULL_JSON_CA_PATH
@@ -203,6 +205,9 @@ parameters:
 - name: CONFIG_ENCRYPTION_SECRET
   value: devlake-dashboard-config-encryption
   description: "Secret with key 'key': shared 32-byte base64 encryption key for dashboard workflow tokens"
+- name: WORKFLOW_TOKEN_ACCESS
+  value: "{}"
+  description: 'JSON object mapping workflow names to their permitted workflow token keys'
 - name: REDHAT_IT_ROOT_CA_SECRET
   value: redhat-it-root-ca
   description: "Secret containing the Red Hat IT Internal Root CA certificate"
