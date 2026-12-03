@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,13 +24,21 @@ type QueryRunner interface {
 	RunQuery(ctx context.Context, sqlText string, args []any) ([]map[string]any, error)
 }
 
+type WorkflowTokenResolver interface {
+	ResolveWorkflowToken(ctx context.Context, key string) (string, error)
+}
+
 // DefaultScriptTimeout bounds the wall-clock time of a single input or output
 // transform so a runaway script cannot pin a CPU core indefinitely.
 const DefaultScriptTimeout = 30 * time.Second
 
 type Engine struct {
-	runner        QueryRunner
-	scriptTimeout time.Duration
+	runner               QueryRunner
+	scriptTimeout        time.Duration
+	puller               *jsonPuller
+	tokenResolver        WorkflowTokenResolver
+	pullJSONAllowPrivate bool
+	pullJSONRootCAs      *x509.CertPool
 }
 
 type Option func(*Engine)
@@ -40,15 +49,75 @@ func WithScriptTimeout(d time.Duration) Option {
 	return func(e *Engine) { e.scriptTimeout = d }
 }
 
+// WithPullJSONAllowPrivate lets settings.pullJSONURL resolve to private or
+// loopback addresses. Allowed by default; PULL_JSON_BLOCK_PRIVATE=true disables it.
+func WithPullJSONAllowPrivate(allow bool) Option {
+	return func(e *Engine) { e.pullJSONAllowPrivate = allow }
+}
+
+// WithPullJSONRootCAs appends the provided roots to the system roots used for
+// external workflow JSON requests.
+func WithPullJSONRootCAs(rootCAs *x509.CertPool) Option {
+	return func(e *Engine) { e.pullJSONRootCAs = rootCAs }
+}
+
+func WithWorkflowTokenResolver(resolver WorkflowTokenResolver) Option {
+	return func(e *Engine) { e.tokenResolver = resolver }
+}
+
 func New(runner QueryRunner, opts ...Option) *Engine {
-	e := &Engine{runner: runner, scriptTimeout: DefaultScriptTimeout}
+	e := &Engine{runner: runner, scriptTimeout: DefaultScriptTimeout, pullJSONAllowPrivate: true}
 	for _, opt := range opts {
 		opt(e)
 	}
+	e.puller = newJSONPuller(e.pullJSONAllowPrivate, e.pullJSONRootCAs)
 	return e
 }
 
+type pullJSONResult struct {
+	data any
+	err  error
+}
+
+// startPullJSON fetches settings.pullJSONURL concurrently with the SQL stages.
+// It returns nil when the workflow has no URL configured.
+func (e *Engine) startPullJSON(ctx context.Context, settings WorkflowSettings) <-chan pullJSONResult {
+	if settings.PullJSONURL == "" {
+		return nil
+	}
+	ch := make(chan pullJSONResult, 1)
+	go func() {
+		bearerToken, err := e.resolvePullJSONBearerToken(ctx, settings.PullJSONBearerToken)
+		if err != nil {
+			ch <- pullJSONResult{err: err}
+			return
+		}
+		data, err := e.puller.Pull(ctx, settings.PullJSONURL, bearerToken)
+		ch <- pullJSONResult{data: data, err: err}
+	}()
+	return ch
+}
+
+func (e *Engine) resolvePullJSONBearerToken(ctx context.Context, value string) (string, error) {
+	if value == "" || !strings.HasPrefix(value, "@") {
+		return value, nil
+	}
+	if e.tokenResolver == nil {
+		return "", errors.New("workflow token store is not configured")
+	}
+	token, err := e.tokenResolver.ResolveWorkflowToken(ctx, strings.TrimPrefix(value, "@"))
+	if err != nil {
+		return "", fmt.Errorf("resolve workflow token: %w", err)
+	}
+	return token, nil
+}
+
 func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[string]any) (any, error) {
+	settings, err := ParseWorkflowSettings(wf.Settings)
+	if err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
+	}
+
 	// Input transform
 	inputStart := time.Now()
 	params, err := runInputTransform(ctx, wf.InputScript, input, wf.Name, e.scriptTimeout)
@@ -60,15 +129,42 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 	logger := logging.FromContext(ctx)
 	logger.DebugContext(ctx, "input transform completed", "workflow", wf.Name, "duration_ms", inputDuration.Milliseconds(), "param_keys", getKeys(params))
 
+	pullStart := time.Now()
+	pullCh := e.startPullJSON(ctx, settings)
+	pullDataCh := e.startPullData(ctx, wf.PullDataScript, params, wf.Name)
+
 	// Execute queries
 	results, err := e.executeQueries(ctx, wf.Queries, params, logger, wf.Name)
 	if err != nil {
 		return nil, err
 	}
 
+	var extra map[string]any
+	if pullCh != nil {
+		pulled := <-pullCh
+		if pulled.err != nil {
+			logger.ErrorContext(ctx, "pull JSON failed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds(), "error", pulled.err)
+			return nil, fmt.Errorf("pull_json: %w", pulled.err)
+		}
+		logger.DebugContext(ctx, "pull JSON completed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds())
+		extra = map[string]any{"pulledJSON": pulled.data}
+	}
+	if pullDataCh != nil {
+		pulled := <-pullDataCh
+		if pulled.err != nil {
+			logger.ErrorContext(ctx, "pull data failed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds(), "error", pulled.err)
+			return nil, fmt.Errorf("pull_data: %w", pulled.err)
+		}
+		if extra == nil {
+			extra = make(map[string]any)
+		}
+		extra["context"] = pulled.context
+		logger.DebugContext(ctx, "pull data completed", "workflow", wf.Name, "duration_ms", time.Since(pullStart).Milliseconds(), "context_keys", getKeys(pulled.context))
+	}
+
 	// Output transform
 	outputStart := time.Now()
-	output, err := runOutputTransform(ctx, wf.OutputScript, input, results, wf.Name, e.scriptTimeout)
+	output, err := runOutputTransform(ctx, wf.OutputScript, input, results, extra, wf.Name, e.scriptTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("output transform: %w", err)
 	}
@@ -107,7 +203,7 @@ func runInputTransform(ctx context.Context, script string, input map[string]any,
 	return m, nil
 }
 
-func runOutputTransform(ctx context.Context, script string, input map[string]any, results map[string]any, wfName string, timeout time.Duration) (any, error) {
+func runOutputTransform(ctx context.Context, script string, input map[string]any, results map[string]any, extra map[string]any, wfName string, timeout time.Duration) (any, error) {
 	if script == "" {
 		return results, nil
 	}
@@ -123,6 +219,11 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 	}
 	if err := vm.Set("results", results); err != nil {
 		return nil, err
+	}
+	for k, v := range extra {
+		if err := vm.Set(k, v); err != nil {
+			return nil, err
+		}
 	}
 
 	val, err := runScript(ctx, vm, script, timeout)

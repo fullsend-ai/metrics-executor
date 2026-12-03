@@ -1,0 +1,217 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: devlake-workflows
+  annotations:
+    description: "metrics-executor -- Org Pulse Leading Forward Metrics Workflow Execution"
+# Resource names, labels and the image reference below are intentionally kept as
+# devlake-workflows so the existing staging deployment and GitLab/Konflux
+# pipelines keep working while the code and executable are renamed to
+# metrics-executor. Rename them together with the deployment pipeline.
+objects:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: devlake-workflows
+    labels:
+      app: devlake-workflows
+      app.kubernetes.io/name: devlake-workflows
+  spec:
+    replicas: ${{REPLICAS}}
+    selector:
+      matchLabels:
+        app: devlake-workflows
+    template:
+      metadata:
+        labels:
+          app: devlake-workflows
+          app.kubernetes.io/name: devlake-workflows
+      spec:
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        affinity:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                    - devlake-workflows
+                topologyKey: kubernetes.io/hostname
+        imagePullSecrets:
+        - name: dprod-quay-pull-secret
+        containers:
+        - name: devlake-workflows
+          image: ${IMAGE}:${IMAGE_TAG}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+              - ALL
+          ports:
+          - name: http
+            containerPort: 7070
+            protocol: TCP
+          env:
+          # Server configuration
+          - name: PORT
+            value: "7070"
+          
+          # Logging configuration
+          - name: LOG_LEVEL
+            value: "DEBUG"
+          - name: LOG_FORMAT
+            value: "json"
+          
+          # Dashboard (Config DB) - Read-Only access
+          - name: DASHBOARD_DB_HOST
+            valueFrom:
+              secretKeyRef:
+                name: devlake-mysql-db
+                key: db.host
+          - name: DASHBOARD_DB_PORT
+            valueFrom:
+              secretKeyRef:
+                name: devlake-mysql-db
+                key: db.port
+          - name: DASHBOARD_DB_USER
+            valueFrom:
+              secretKeyRef:
+                name: dashboard-readonly-db-creds
+                key: db.user
+          - name: DASHBOARD_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: dashboard-readonly-db-creds
+                key: db.password
+          - name: DASHBOARD_DB_NAME
+            value: dashboard
+          - name: DASHBOARD_DB_CA_PATH
+            value: /etc/metrics-executor/ca/ca.pem
+          - name: CONFIG_ENCRYPTION_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ${CONFIG_ENCRYPTION_SECRET}
+                key: key
+                optional: true
+          - name: PULL_JSON_CA_PATH
+            value: /etc/pki/ca-trust/custom/ca.crt
+          
+          # DevLake (Data Lake DB) - Read-Only access
+          - name: DEVLAKE_DB_HOST
+            valueFrom:
+              secretKeyRef:
+                name: devlake-mysql-db
+                key: db.host
+          - name: DEVLAKE_DB_PORT
+            valueFrom:
+              secretKeyRef:
+                name: devlake-mysql-db
+                key: db.port
+          - name: DEVLAKE_DB_USER
+            valueFrom:
+              secretKeyRef:
+                name: devlake-readonly-db-creds
+                key: db.user
+          - name: DEVLAKE_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: devlake-readonly-db-creds
+                key: db.password
+          - name: DEVLAKE_DB_NAME
+            value: devlake
+          - name: DEVLAKE_DB_CA_PATH
+            value: /etc/metrics-executor/ca/ca.pem
+          
+          volumeMounts:
+          # RDS CA certificate (shared for both databases) - Read-Only access
+          - name: rds-ca
+            mountPath: /etc/metrics-executor/ca
+            readOnly: true
+          - name: redhat-it-ca
+            mountPath: /etc/pki/ca-trust/custom
+            readOnly: true
+          # readOnlyRootFilesystem leaves only explicitly mounted paths writable.
+          - name: tmp
+            mountPath: /tmp
+          resources:
+            requests:
+              cpu: ${CPU_REQUEST}
+              memory: ${MEMORY_REQUEST}
+            limits:
+              cpu: ${CPU_LIMIT}
+              memory: ${MEMORY_LIMIT}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+        volumes:
+        # RDS CA volume (shared for both databases) - Read-Only access
+        - name: rds-ca
+          secret:
+            secretName: devlake-mysql-db
+            items:
+            - key: db.ca_cert
+              path: ca.pem
+        - name: redhat-it-ca
+          secret:
+            secretName: ${REDHAT_IT_ROOT_CA_SECRET}
+        - name: tmp
+          emptyDir: {}
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: devlake-workflows
+    labels:
+      app: devlake-workflows
+      app.kubernetes.io/name: devlake-workflows
+  spec:
+    type: ClusterIP
+    selector:
+      app: devlake-workflows
+    ports:
+    - name: http
+      port: 7070
+      targetPort: 7070
+      protocol: TCP
+
+parameters:
+- name: IMAGE
+  value: quay.io/dprod/devlake-workflows
+- name: IMAGE_TAG
+  required: true
+- name: CONFIG_ENCRYPTION_SECRET
+  value: devlake-dashboard-config-encryption
+  description: "Secret with key 'key': shared 32-byte base64 encryption key for dashboard workflow tokens"
+- name: REDHAT_IT_ROOT_CA_SECRET
+  value: redhat-it-root-ca
+  description: "Secret containing the Red Hat IT Internal Root CA certificate"
+- name: REPLICAS
+  value: "2"
+- name: CPU_REQUEST
+  value: 200m
+- name: CPU_LIMIT
+  value: 500m
+- name: MEMORY_REQUEST
+  value: 256Mi
+- name: MEMORY_LIMIT
+  value: 512Mi

@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type Workflow struct {
-	ID           int
-	Name         string
-	InputScript  string
-	OutputScript string
-	Queries      []Query
+	ID             int
+	Name           string
+	InputScript    string
+	PullDataScript string
+	OutputScript   string
+	// Settings is the workflow's settings.json text (empty when unset).
+	Settings string
+	Queries  []Query
 }
 
 type Query struct {
@@ -37,7 +42,8 @@ type Store interface {
 
 // MySQLStore reads workflow definitions from the metrics definitions database.
 type MySQLStore struct {
-	db *sql.DB
+	db      *sql.DB
+	secrets *secretBox
 }
 
 func NewMySQLStore(db *sql.DB) *MySQLStore {
@@ -49,17 +55,21 @@ func (s *MySQLStore) GetWorkflowByName(ctx context.Context, name string) (*Workf
 		id                int
 		wfName            string
 		inputScript       sql.NullString
+		pullDataScript    sql.NullString
 		outputScript      sql.NullString
+		settings          string
 		version           int
 		productionVersion int
 		archived          bool
 	)
-	err := s.db.QueryRowContext(ctx,
-		`SELECT w.id, w.name, w.input_script, w.output_script, w.version,
-		        COALESCE((SELECT v.version FROM workflow_versions v WHERE v.workflow_id = w.id AND v.production = TRUE LIMIT 1), 0),
-		        w.archived
-		 FROM workflows w WHERE w.name = ?`, name,
-	).Scan(&id, &wfName, &inputScript, &outputScript, &version, &productionVersion, &archived)
+	err := withWorkflowColumnsFallback(func(settingsExpr, pullDataExpr string) error {
+		return s.db.QueryRowContext(ctx,
+			`SELECT w.id, w.name, w.input_script, `+pullDataExpr+`, w.output_script, `+settingsExpr+`, w.version,
+			        COALESCE((SELECT v.version FROM workflow_versions v WHERE v.workflow_id = w.id AND v.production = TRUE LIMIT 1), 0),
+			        w.archived
+			 FROM workflows w WHERE w.name = ?`, name,
+		).Scan(&id, &wfName, &inputScript, &pullDataScript, &outputScript, &settings, &version, &productionVersion, &archived)
+	}, "COALESCE(w.settings, '')", "COALESCE(w.pull_data_script, '')")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -80,12 +90,32 @@ func (s *MySQLStore) GetWorkflowByName(ctx context.Context, name string) (*Workf
 		return nil, err
 	}
 	return &Workflow{
-		ID:           id,
-		Name:         wfName,
-		InputScript:  inputScript.String,
-		OutputScript: outputScript.String,
-		Queries:      queries,
+		ID:             id,
+		Name:           wfName,
+		InputScript:    inputScript.String,
+		PullDataScript: pullDataScript.String,
+		OutputScript:   outputScript.String,
+		Settings:       settings,
+		Queries:        queries,
 	}, nil
+}
+
+// mysqlUnknownColumn is ER_BAD_FIELD_ERROR, returned while the definitions
+// database predates the settings columns (orgpulse migrations 00021/00022).
+const mysqlUnknownColumn = 1054
+
+// withWorkflowColumnsFallback allows rolling updates while the dashboard
+// migration adding optional workflow fields is still pending.
+func withWorkflowColumnsFallback(query func(settingsExpr, pullDataExpr string) error, settingsExpr, pullDataExpr string) error {
+	err := query(settingsExpr, pullDataExpr)
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == mysqlUnknownColumn {
+		err = query(settingsExpr, "''")
+		if errors.As(err, &myErr) && myErr.Number == mysqlUnknownColumn {
+			return query("''", "''")
+		}
+	}
+	return err
 }
 
 func (s *MySQLStore) ListPublishedWorkflows(ctx context.Context) ([]WorkflowSummary, error) {
@@ -134,17 +164,21 @@ func (s *MySQLStore) loadQueries(ctx context.Context, workflowID int) ([]Query, 
 
 func (s *MySQLStore) loadVersion(ctx context.Context, workflowID, version int) (*Workflow, error) {
 	var (
-		name         string
-		inputScript  sql.NullString
-		outputScript sql.NullString
-		queriesJSON  sql.NullString
+		name           string
+		inputScript    sql.NullString
+		pullDataScript sql.NullString
+		outputScript   sql.NullString
+		settings       string
+		queriesJSON    sql.NullString
 	)
-	err := s.db.QueryRowContext(ctx,
-		`SELECT name, input_script, output_script, queries
-		 FROM workflow_versions
-		 WHERE workflow_id = ? AND version = ?`,
-		workflowID, version,
-	).Scan(&name, &inputScript, &outputScript, &queriesJSON)
+	err := withWorkflowColumnsFallback(func(settingsExpr, pullDataExpr string) error {
+		return s.db.QueryRowContext(ctx,
+			`SELECT name, input_script, `+pullDataExpr+`, output_script, `+settingsExpr+`, queries
+			 FROM workflow_versions
+			 WHERE workflow_id = ? AND version = ?`,
+			workflowID, version,
+		).Scan(&name, &inputScript, &pullDataScript, &outputScript, &settings, &queriesJSON)
+	}, "COALESCE(settings, '')", "COALESCE(pull_data_script, '')")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -153,10 +187,12 @@ func (s *MySQLStore) loadVersion(ctx context.Context, workflowID, version int) (
 	}
 
 	wf := &Workflow{
-		ID:           workflowID,
-		Name:         name,
-		InputScript:  inputScript.String,
-		OutputScript: outputScript.String,
+		ID:             workflowID,
+		Name:           name,
+		InputScript:    inputScript.String,
+		PullDataScript: pullDataScript.String,
+		OutputScript:   outputScript.String,
+		Settings:       settings,
 	}
 
 	if queriesJSON.Valid && queriesJSON.String != "" {

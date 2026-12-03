@@ -244,6 +244,24 @@ func TestLoad_ScriptTimeout(t *testing.T) {
 	}
 }
 
+func TestPullJSONRootCAs(t *testing.T) {
+	cert, _, err := generateSelfSignedCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "pull-json-ca.pem")
+	if err := os.WriteFile(path, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := (Config{PullJSONCAPath: path}).PullJSONRootCAs()
+	if err != nil {
+		t.Fatalf("PullJSONRootCAs: %v", err)
+	}
+	if pool == nil || len(pool.Subjects()) == 0 {
+		t.Fatal("expected custom CA pool")
+	}
+}
+
 func generateSelfSignedCA() (certPEM, keyPEM []byte, err error) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

@@ -1,9 +1,9 @@
 # Migrating to metrics-executor
 
 The service was renamed from `devlake-workflows` to `metrics-executor`. The
-runtime contract — HTTP API, environment variables and database schema — is
-unchanged, so a normal deployment needs at most a manifest update for the
-certificate mount path.
+runtime contract — HTTP API, environment variables, database schema and image
+repository — is unchanged, so a normal deployment needs at most a manifest
+update for the certificate mount path.
 
 ## Unchanged (no action needed)
 
@@ -14,6 +14,10 @@ certificate mount path.
   document them incorrectly.
 - Defaults: port `7070`, refresh `60s`, script timeout `30s`, database names
   `dashboard` / `devlake`.
+- Container image repository `quay.io/dprod/devlake-workflows`, its tags, the
+  GitLab CI pipeline and the Tekton pipelines.
+- Kubernetes object names, labels and selectors (`devlake-workflows`), the
+  container name, probes, ports and resource requests.
 - Both database connections remain read-only.
 
 ## Changed (review your manifests and scripts)
@@ -24,7 +28,7 @@ certificate mount path.
 | Local build output | `bin/devlake-workflows` | `bin/metrics-executor` | Update scripts that call the binary by path. |
 | CA certificate mount | `/etc/devlake-workflows/ca` | `/etc/metrics-executor/ca` | Update `DASHBOARD_DB_CA_PATH`, `DEVLAKE_DB_CA_PATH` and the volume `mountPath` together, or keep the old path in your own overlay. |
 | Compose service name | `workflows` | `metrics-executor` | Only affects local `podman compose` commands; the build stage `workflows` is unchanged. |
-| Go module path | the previous module path | `github.com/fullsend-ai/metrics-executor` | Only for code that imports these packages; `internal/` cannot be imported externally. |
+| Go module path | `gitlab.cee.redhat.com/...` | `github.com/fullsend-ai/metrics-executor` | Only for code that imports these packages; `internal/` cannot be imported externally. |
 
 ## Behaviour changes to be aware of
 
@@ -49,8 +53,8 @@ behaviour except where noted.
   headers are explicit rather than `*`.
 - **Pod security context** is stricter: non-root, read-only root filesystem,
   all capabilities dropped, `RuntimeDefault` seccomp and no service-account
-  token. With a read-only root filesystem, mount an `emptyDir` at `/tmp` if
-  your manifest replaces the container spec.
+  token. The template mounts an `emptyDir` at `/tmp`; add one if your overlay
+  replaces the container spec.
 - **Request IDs** supplied by clients are only echoed if they are 1–128
   characters of `[A-Za-z0-9._-]`; otherwise a new ID is generated.
 

@@ -43,7 +43,7 @@ Keep the following in mind when deploying `metrics-executor`:
   read-only SQL against the DevLake database through this service. Protect it
   accordingly.
 - **Use read-only database credentials** for both databases, as described in
-  the [architecture documentation](docs/architecture.md). Note that a
+  [ADR 0001](docs/adr/0001-database-access-and-secret-mapping.md). Note that a
   MySQL stored procedure created with `SQL SECURITY DEFINER` runs with its
   definer's privileges, so `CALL` targets must be reviewed and trusted even
   when the service account itself is read-only.
@@ -57,6 +57,12 @@ Keep the following in mind when deploying `metrics-executor`:
   Timeouts cannot interrupt every native JavaScript built-in (for example a
   single long-running regular expression) and do not cap memory use, so treat
   workflow definitions as trusted and monitor resource consumption.
+- **Outbound requests.** A workflow's `settings.pullJSONURL` makes the service
+  fetch that URL. Link-local (cloud metadata), multicast and unspecified
+  addresses are always refused at dial time. Private and loopback addresses
+  are allowed by default; set `PULL_JSON_BLOCK_PRIVATE=true` to refuse them.
+  Restrict pod egress with
+  a network policy if workflows should only reach known hosts.
 - **Restrict CORS** with `CORS_ALLOWED_ORIGINS`; the default `*` allows any
   origin to read responses from a browser.
 - **Client IP logging is off by default** (`LOG_CLIENT_IP`). When enabled it

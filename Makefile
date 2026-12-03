@@ -1,5 +1,8 @@
 BINARY  := bin/metrics-executor
-IMAGE   := metrics-executor
+# Legacy image repository retained so existing registry credentials, staging
+# deployments and GitLab CI keep working; rename together with the deployment
+# pipeline.
+IMAGE   := quay.io/dprod/devlake-workflows
 TAG     ?= latest
 GO      := go
 GOFLAGS ?=
@@ -7,7 +10,7 @@ GOLANGCI_LINT ?= golangci-lint
 
 PORT ?= 7070
 
-.PHONY: build test vet fmt-check lint clean image query run dev dev-down help
+.PHONY: build test vet fmt-check lint clean image push query run dev dev-down help
 
 build: ## Build the binary
 	$(GO) build $(GOFLAGS) -buildvcs=false -o $(BINARY) ./cmd/metrics-executor/
@@ -26,6 +29,9 @@ lint: ## Run golangci-lint (must be built with a Go version >= go.mod)
 
 image: ## Build container image
 	podman build -t $(IMAGE):$(TAG) .
+
+push: image ## Build and push container image to quay.io
+	podman push $(IMAGE):$(TAG)
 
 query: ## Query the running service's endpoints
 	@echo "=== /health/live ==="

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,47 @@ import (
 type mockRunner struct {
 	results map[string][]map[string]any
 	err     error
+}
+
+type mockTokenResolver map[string]string
+
+func (m mockTokenResolver) ResolveWorkflowToken(_ context.Context, key string) (string, error) {
+	value, ok := m[key]
+	if !ok {
+		return "", errors.New("not found")
+	}
+	return value, nil
+}
+
+func TestExecute_PullDataRESTAndContext(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" || r.URL.Query().Get("team") != "t1" {
+			t.Fatalf("unexpected request: %s %s", r.Header.Get("Authorization"), r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"items":["one"]}`))
+	}))
+	defer server.Close()
+
+	eng := New(&mockRunner{}, WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}))
+	wf := &store.Workflow{
+		InputScript: `({team: input.team})`,
+		PullDataScript: `
+			const response = rest.get('` + server.URL + `', {
+				headers: { Authorization: 'Bearer ' + tokens.get('api') }, query: { team: input.team }
+			});
+			if (!response.ok) throw new Error('request failed');
+			context.remote = response.json.items;
+		`,
+		OutputScript: `({remote: context.remote})`,
+	}
+	result, err := eng.Execute(context.Background(), wf, map[string]any{"team": "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := result.(map[string]any)["remote"].([]any)
+	if len(remote) != 1 || remote[0] != "one" {
+		t.Fatalf("remote = %#v", remote)
+	}
 }
 
 func (m *mockRunner) RunQuery(_ context.Context, sqlText string, _ []any) ([]map[string]any, error) {
