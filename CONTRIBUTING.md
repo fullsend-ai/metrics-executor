@@ -36,8 +36,8 @@ make image      # build the container image
 
 Configuration is done via environment variables; see [README.md](README.md)
 and [env.example](env.example). The workflow format is documented in
-[docs/workflows.md](docs/workflows.md), and the service architecture in
-[docs/architecture.md](docs/architecture.md).
+[docs/workflows.md](docs/workflows.md), and architectural decisions in
+[docs/adr/](docs/adr/).
 
 ## Submitting changes
 

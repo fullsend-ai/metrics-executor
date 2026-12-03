@@ -2,12 +2,17 @@ package store
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/base64"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // fakeResult is the canned answer for one SQL statement.
@@ -77,11 +82,13 @@ func newFakeStore(t *testing.T, h fakeHandler) *MySQLStore {
 	return NewMySQLStore(db)
 }
 
-var workflowCols = []string{"id", "name", "input_script", "output_script", "version", "production_version", "archived"}
+var workflowCols = []string{"id", "name", "input_script", "pull_data_script", "output_script", "settings", "version", "production_version", "archived"}
 
 func workflowRow(id int64, name string, version, prodVersion int64, archived bool) [][]driver.Value {
-	return [][]driver.Value{{id, name, "IN", "OUT", version, prodVersion, archived}}
+	return [][]driver.Value{{id, name, "IN", "", "OUT", "", version, prodVersion, archived}}
 }
+
+var versionCols = []string{"name", "input_script", "pull_data_script", "output_script", "settings", "queries"}
 
 func TestGetWorkflowByName_NotFound(t *testing.T) {
 	s := newFakeStore(t, func(string, []driver.Value) fakeResult {
@@ -164,8 +171,8 @@ func TestGetWorkflowByName_ProductionVersion(t *testing.T) {
 				t.Errorf("args = %v, want [7 3]", args)
 			}
 			return fakeResult{
-				cols: []string{"name", "input_script", "output_script", "queries"},
-				rows: [][]driver.Value{{"wf-v3", nil, "OUT3",
+				cols: versionCols,
+				rows: [][]driver.Value{{"wf-v3", nil, "context.remote = true", "OUT3", `{"pullJSONURL":"https://example.com/v3.json"}`,
 					`[{"stage":1,"sort_order":2,"label":"q","sql_text":"SELECT :x"}]`}},
 			}
 		}
@@ -177,7 +184,7 @@ func TestGetWorkflowByName_ProductionVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wf.Name != "wf-v3" || wf.InputScript != "" || wf.OutputScript != "OUT3" {
+	if wf.Name != "wf-v3" || wf.InputScript != "" || wf.OutputScript != "OUT3" || wf.Settings != `{"pullJSONURL":"https://example.com/v3.json"}` {
 		t.Errorf("unexpected workflow: %+v", wf)
 	}
 	want := Query{Stage: 1, SortOrder: 2, Label: "q", SQLText: "SELECT :x"}
@@ -191,7 +198,7 @@ func TestGetWorkflowByName_ProductionVersionMissingRow(t *testing.T) {
 		if strings.Contains(q, "FROM workflows w WHERE w.name") {
 			return fakeResult{cols: workflowCols, rows: workflowRow(7, "wf", 5, 3, false)}
 		}
-		return fakeResult{cols: []string{"name", "input_script", "output_script", "queries"}}
+		return fakeResult{cols: versionCols}
 	})
 	wf, err := s.GetWorkflowByName(context.Background(), "wf")
 	if err != nil || wf != nil {
@@ -205,8 +212,8 @@ func TestGetWorkflowByName_InvalidVersionJSON(t *testing.T) {
 			return fakeResult{cols: workflowCols, rows: workflowRow(7, "wf", 5, 3, false)}
 		}
 		return fakeResult{
-			cols: []string{"name", "input_script", "output_script", "queries"},
-			rows: [][]driver.Value{{"wf", "", "", "{not json"}},
+			cols: versionCols,
+			rows: [][]driver.Value{{"wf", "", "", "", "", "{not json"}},
 		}
 	})
 	if _, err := s.GetWorkflowByName(context.Background(), "wf"); err == nil {
@@ -261,5 +268,95 @@ func TestListPublishedWorkflows_DBError(t *testing.T) {
 	})
 	if _, err := s.ListPublishedWorkflows(context.Background()); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestGetWorkflowByName_LatestSettings(t *testing.T) {
+	s := newFakeStore(t, func(q string, _ []driver.Value) fakeResult {
+		if strings.Contains(q, "FROM workflows w WHERE w.name") {
+			return fakeResult{cols: workflowCols, rows: [][]driver.Value{{int64(7), "wf", "IN", "", "OUT", `{"pullJSONURL":"https://x"}`, int64(1), int64(0), false}}}
+		}
+		return fakeResult{cols: []string{"stage", "sort_order", "label", "sql_text"}}
+	})
+	wf, err := s.GetWorkflowByName(context.Background(), "wf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wf.Settings != `{"pullJSONURL":"https://x"}` {
+		t.Errorf("settings = %q", wf.Settings)
+	}
+}
+
+// Before orgpulse adds the settings columns, reads fall back to the legacy
+// column list instead of failing.
+func TestGetWorkflowByName_SettingsColumnMissing(t *testing.T) {
+	unknown := &mysql.MySQLError{Number: 1054, Message: "Unknown column 'settings'"}
+	for _, prod := range []int64{0, 3} {
+		s := newFakeStore(t, func(q string, _ []driver.Value) fakeResult {
+			if strings.Contains(q, "settings") {
+				return fakeResult{err: unknown}
+			}
+			switch {
+			case strings.Contains(q, "FROM workflows w WHERE w.name"):
+				return fakeResult{cols: workflowCols, rows: workflowRow(7, "wf", 5, prod, false)}
+			case strings.Contains(q, "FROM workflow_versions"):
+				return fakeResult{cols: versionCols, rows: [][]driver.Value{{"wf", "IN", "", "OUT", "", "[]"}}}
+			}
+			return fakeResult{cols: []string{"stage", "sort_order", "label", "sql_text"}}
+		})
+		wf, err := s.GetWorkflowByName(context.Background(), "wf")
+		if err != nil || wf == nil || wf.Settings != "" {
+			t.Fatalf("production=%d: got (%+v, %v)", prod, wf, err)
+		}
+	}
+}
+
+func TestResolveWorkflowTokenDecryptsDashboardFormat(t *testing.T) {
+	key := []byte("01234567890123456789012345678901")
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := []byte("123456789012")
+	ciphertext := aead.Seal(nonce, nonce, []byte("bearer-value"), nil)
+	encrypted := encryptedTokenPrefix + base64.StdEncoding.EncodeToString(ciphertext)
+
+	s := newFakeStore(t, func(q string, args []driver.Value) fakeResult {
+		if !strings.Contains(q, "FROM workflow_tokens") || args[0] != "metrics" {
+			t.Fatalf("unexpected query %q with args %v", q, args)
+		}
+		return fakeResult{cols: []string{"token_value"}, rows: [][]driver.Value{{encrypted}}}
+	})
+	if err := s.EnableTokenEncryption(base64.StdEncoding.EncodeToString(key)); err != nil {
+		t.Fatal(err)
+	}
+	value, err := s.ResolveWorkflowToken(context.Background(), "metrics")
+	if err != nil || value != "bearer-value" {
+		t.Fatalf("ResolveWorkflowToken = %q, %v", value, err)
+	}
+}
+
+func TestResolveWorkflowTokenEncryptedWithoutKeyFails(t *testing.T) {
+	s := newFakeStore(t, func(string, []driver.Value) fakeResult {
+		return fakeResult{cols: []string{"token_value"}, rows: [][]driver.Value{{encryptedTokenPrefix + "value"}}}
+	})
+	if _, err := s.ResolveWorkflowToken(context.Background(), "metrics"); err == nil || !strings.Contains(err.Error(), "CONFIG_ENCRYPTION_KEY") {
+		t.Fatalf("ResolveWorkflowToken error = %v", err)
+	}
+}
+
+func TestCheckTokenEncryptionFailsWithoutKey(t *testing.T) {
+	s := newFakeStore(t, func(q string, _ []driver.Value) fakeResult {
+		if !strings.Contains(q, "token_value LIKE") {
+			t.Fatalf("unexpected query: %s", q)
+		}
+		return fakeResult{cols: []string{"token_value"}, rows: [][]driver.Value{{encryptedTokenPrefix + "value"}}}
+	})
+	if err := s.CheckTokenEncryption(context.Background()); err == nil || !strings.Contains(err.Error(), "CONFIG_ENCRYPTION_KEY") {
+		t.Fatalf("CheckTokenEncryption error = %v", err)
 	}
 }

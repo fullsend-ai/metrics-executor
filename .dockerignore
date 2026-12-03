@@ -1,6 +1,7 @@
 .git
 .gitignore
 .golangci.yml
+.tekton
 bin/
 *.exe
 *.test
@@ -8,3 +9,4 @@ bin/
 .env
 env
 *.tar
+.superpowers/

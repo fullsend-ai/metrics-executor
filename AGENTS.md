@@ -9,9 +9,9 @@ conventions and structure.
 1. **One message = all related operations** — batch reads, writes, shell commands, and
    agent spawns together.
 2. **No working files in repo root** — root holds only `README.md`, `AGENTS.md`,
-   `CLAUDE.md`, `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
-   `SECURITY.md`, `.gitignore`, `.golangci.yml`, `env.example`, `go.mod`/`go.sum`,
-   `Makefile`, `Containerfile`, `compose-dev.yaml`. Code goes
+   `CLAUDE.md`, `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
+   `.gitignore`, `.golangci.yml`, `env.example`, `go.mod`/`go.sum`, `Makefile`,
+   `Containerfile`, `compose-dev.yaml`, `.gitlab-ci.yml`. Code goes
    in `cmd/`, `internal/`; docs go in `docs/`.
 3. **Prefer editing over creating** — edit existing files rather than creating new ones.
 4. **Prefer Grep/Glob over shell find/grep** when searching.
@@ -21,6 +21,8 @@ conventions and structure.
 metrics-executor is the workflow execution service for the Org Pulse Leading Forward Metrics.
 It reads workflow definitions from a metrics definitions database and executes their
 SQL queries against a DevLake database, with JavaScript (goja) input/output transforms.
+A workflow can also pull an external JSON document (`settings.pullJSONURL`) into its output
+transform; those fetches are cached ~5 minutes and guarded by `internal/netguard`.
 This component only serves published workflow endpoints — management is handled by a
 separate component.
 
@@ -33,10 +35,15 @@ single Go binary. Both database connections are read-only.
 |---|---|
 | `cmd/metrics-executor/` | Entry point — config from env vars, database connections, wires server |
 | `internal/config/` | Environment variable parsing |
-| `internal/store/` | Workflow store — reads definitions from the metrics definitions database |
-| `internal/engine/` | Execution pipeline — JS transforms (goja) + SQL queries against DevLake |
+| `internal/store/` | Workflow store — reads definitions (scripts, queries, settings) from the metrics definitions database |
+| `internal/cache/` | In-memory workflow definition cache, refreshed every `REFRESH_INTERVAL_SECONDS` |
+| `internal/engine/` | Execution pipeline — JS transforms (goja) + SQL queries against DevLake + optional `pullJSONURL` fetch (`pulljson.go`) |
+| `internal/netguard/` | Outbound HTTP guard for workflow-supplied URLs (blocks link-local/metadata and private addresses by default) |
+| `internal/logging/` | Structured logging (`log/slog`) helpers |
 | `internal/server/` | HTTP server, handlers, request logging middleware |
-| `docs/` | Workflow specification and architecture documentation |
+| `docs/` | Workflow specification and design docs |
+| `deploy/` | OpenShift deployment template |
+| `.tekton/` | Konflux/Tekton CI pipeline definitions |
 
 ## Build and test
 
@@ -84,4 +91,4 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
 
 - Work happens on a feature branch, never directly on `main`.
 - Branch naming: `<type>/<short-description>` (matches commit types).
-- Use `gh` for PR operations (GitHub repo), not `glab`.
+- Use `glab` for MR operations (GitLab repo), not `gh`.

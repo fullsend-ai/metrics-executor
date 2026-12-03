@@ -86,13 +86,29 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		devlakeHost := cfg.DevlakeDBUser + "@" + cfg.DevlakeDBHost + ":" + cfg.DevlakeDBPort + "/" + cfg.DevlakeDBName
 		logger.Info("database connections established", "dashboard", dashHost, "devlake", devlakeHost)
 
-		wfCache := cache.New(store.NewMySQLStore(dashDB))
+		workflowStore := store.NewMySQLStore(dashDB)
+		if err := workflowStore.EnableTokenEncryption(cfg.ConfigEncryptionKey); err != nil {
+			return fmt.Errorf("CONFIG_ENCRYPTION_KEY: %w", err)
+		}
+		if err := workflowStore.CheckTokenEncryption(ctx); err != nil {
+			return fmt.Errorf("workflow token encryption: %w", err)
+		}
+		wfCache := cache.New(workflowStore)
 		wfCache.Start(cfg.RefreshInterval)
 		defer wfCache.Stop()
 		logger.Info("cache refresh interval", "interval", cfg.RefreshInterval)
 
+		pullJSONRootCAs, err := cfg.PullJSONRootCAs()
+		if err != nil {
+			return fmt.Errorf("PULL_JSON_CA_PATH: %w", err)
+		}
+
 		wfStore = wfCache
-		wfEngine = engine.New(engine.NewMySQLRunner(devlakeDB), engine.WithScriptTimeout(cfg.ScriptTimeout))
+		wfEngine = engine.New(engine.NewMySQLRunner(devlakeDB),
+			engine.WithScriptTimeout(cfg.ScriptTimeout),
+			engine.WithPullJSONAllowPrivate(!cfg.PullJSONBlockPrivate),
+			engine.WithPullJSONRootCAs(pullJSONRootCAs),
+			engine.WithWorkflowTokenResolver(workflowStore))
 		logger.Info("script timeout", "timeout", cfg.ScriptTimeout)
 
 		if devlakeDB == dashDB {

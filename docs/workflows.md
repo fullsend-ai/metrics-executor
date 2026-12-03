@@ -18,7 +18,9 @@ Published workflows are available at `GET/POST /workflows/<name>` without authen
 | `name` | string | column | URL-safe endpoint name (unique) |
 | `description` | string | column | Human-readable description |
 | `input_script` | string | column | JavaScript — input transformation |
+| `pull_data_script` | string | column | JavaScript — optional external data collection |
 | `output_script` | string | column | JavaScript — output transformation |
+| `settings` | string | column | JSON object — workflow settings (`settings.json` in the editor). See [Settings](#settings) |
 | `test_input` | string | column | JSON — default test parameters |
 | `tests` | array | column (JSON) | Test cases (name, input JSON, assert script, optional schema_id) |
 | `version` | int | column | Publication version (0 = unpublished draft) |
@@ -34,15 +36,15 @@ Published workflows are available at `GET/POST /workflows/<name>` without authen
 The `workflows` table columns (after all migrations):
 
 ```sql
-id, name, description, input_script, output_script, test_input, tests,
+id, name, description, input_script, pull_data_script, output_script, settings, test_input, tests,
 archived, draft, version, created_at, updated_at
 ```
 
 The `workflow_versions` table columns:
 
 ```sql
-id, workflow_id, version, name, description, input_script, output_script,
-test_input, queries (JSON), tests, publish_note, production (BOOLEAN),
+id, workflow_id, version, name, description, input_script, pull_data_script, output_script,
+settings, test_input, queries (JSON), tests, publish_note, production (BOOLEAN),
 published_at
 ```
 
@@ -64,6 +66,36 @@ WHERE workflow_id = ? AND production = TRUE
 ```
 
 > **Note:** The workflow definition fields (`input_script`, `output_script`, `queries`, etc.) are stored directly as columns on `workflow_versions` — there is no `data` column. The `queries` column is JSON containing the array of query definitions.
+
+## Pull data script
+
+`pulldata.js` is optional JavaScript run after the input transform and in parallel with SQL
+queries and `settings.pullJSONURL`. It receives the transformed `input`, a mutable `context`
+object, `tokens.get(key)`, and the `rest` client. Every property added to `context` is available
+to `output.js` as `context`. The script's return value is ignored.
+
+`tokens.get(key)` resolves a value from workflow token storage. Token access is not yet
+restricted per workflow, so only trusted workflow authors should use it. `rest` supports
+`get`, `post`, `put`, `patch`, `delete`, and `request(method, url, options)`. Options accept
+`headers`, `query`, and `body`; object bodies are encoded as JSON. A response has `ok`,
+`status`, `headers`, `text`, and, for JSON responses, `json`. Requests use the same outbound
+network guard and CA trust settings as `pullJSONURL`.
+
+```js
+/* pulldata.js
+const response = rest.get('https://api.example.com/v1/metrics', {
+  headers: { Authorization: 'Bearer ' + tokens.get('metrics-api') },
+  query: { team: input.team_id },
+});
+if (!response.ok) throw new Error('metrics API returned ' + response.status);
+context.externalMetrics = response.json;
+*/
+```
+
+```js
+// output.js
+({ sql: results, external: context.externalMetrics })
+```
 
 ### Workflow Query
 
@@ -181,15 +213,46 @@ Only `:status` and `:from` are resolved; `:user_whitelist` inside the comment is
 
 ### Output Transform
 
-The output script receives two globals:
+The output script receives these globals:
 
 - `input` — the original request input (query parameters or JSON body), not the input transform output
 - `results` — an object keyed by query label, each value an array of row objects
+- `pulledJSON` — the document fetched from `settings.pullJSONURL`; only defined when that setting is present (see [Settings](#settings))
 
 ```javascript
 var info = results['team_info'] || [];
 var team = info.length > 0 ? info[0] : null;
 ({team: team})
+```
+
+### Settings
+
+`settings` is a JSON object stored with the workflow and each published version (the `settings` columns added by orgpulse migrations 00021/00022). Until those columns exist, the executor reads workflows without settings. Supported keys:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `pullJSONURL` | string (http/https URL), optional | Fetched with `GET` after the input transform, in parallel with the SQL stages, and passed to the output transform as `pulledJSON`. |
+| `pullJSONBearerToken` | string, optional | Sent as `Authorization: Bearer <value>` when fetching `pullJSONURL`. `@token-key` resolves a dashboard-managed token from `workflow_tokens`; other values are used literally. |
+
+SQL queries are unaffected: a workflow can use `pullJSONURL`, SQL queries, or both.
+
+- Responses are cached in memory per URL and bearer-token value for about **5 minutes**, so metrics on the same dashboard share one fetch. Concurrent requests for the same URL and token wait for a single in-flight fetch. Failed fetches are not cached.
+- Each execution decodes its own copy, so an output script that modifies `pulledJSON` doesn't affect other requests.
+- The response must be valid JSON with a 2xx status, at most 20 MiB, and arrive within 20 seconds. Otherwise the request fails with `500` and a `pull_json:` error.
+- Link-local (cloud metadata), multicast, unspecified, private, and loopback addresses are refused by default. Set `PULL_JSON_BLOCK_PRIVATE=false` only when a private endpoint is required. The check runs on the dialed address, so redirects and DNS changes can't bypass it.
+- Invalid settings JSON fails the request with a `settings:` error.
+- `pulledJSON` is only available to the output transform, not to the input transform or as an SQL named parameter. The URL is static. A literal bearer token is stored in the workflow definition; prefer an `@token-key` reference managed in the dashboard. The executor reads referenced values directly from the shared configuration database. If the dashboard encrypts tokens, set its matching `CONFIG_ENCRYPTION_KEY` on this service.
+
+Example: with `settings` set to `{"pullJSONURL": "https://example.com/targets.json"}` and the URL returning `{"targets": {"org/repo-a": 24}}`, the output transform can combine it with SQL results:
+
+```javascript
+var targets = (typeof pulledJSON !== 'undefined' && pulledJSON.targets) || {};
+var rows = results.cycle_times || [];
+var out = [];
+for (var i = 0; i < rows.length; i++) {
+  out.push({repo: rows[i].repo, median_hours: rows[i].median_hours, target_hours: targets[rows[i].repo] || null});
+}
+({type: 'table', data: {columns: ['repo', 'median_hours', 'target_hours'], rows: out}})
 ```
 
 ### Script time limit
@@ -240,6 +303,8 @@ Response `500`: execution error with `{"error": "..."}`.
 | `PORT` | `7070` | HTTP listen port |
 | `REFRESH_INTERVAL_SECONDS` | `60` | How often to re-read workflow definitions from the database |
 | `SCRIPT_TIMEOUT_SECONDS` | `30` | Maximum run time of a single input or output transform |
+| `PULL_JSON_BLOCK_PRIVATE` | `true` | Refuse `settings.pullJSONURL` targets that resolve to private or loopback addresses |
+| `PULL_JSON_CA_PATH` | | Optional PEM bundle appended to system roots for `settings.pullJSONURL` requests |
 | `WORKFLOWS_BASE_URL` | `http://localhost:<PORT>` | Base URL shown in the editor for the live endpoint |
 | `DASHBOARD_DB_HOST` | `localhost` | Dashboard database host (read-only) |
 | `DASHBOARD_DB_PORT` | `3306` | Dashboard database port |
@@ -247,6 +312,7 @@ Response `500`: execution error with `{"error": "..."}`.
 | `DASHBOARD_DB_PASSWORD` | - | Dashboard database password |
 | `DASHBOARD_DB_NAME` | `dashboard` | Dashboard database name |
 | `DASHBOARD_DB_CA_PATH` | - | Path to CA certificate for TLS |
+| `CONFIG_ENCRYPTION_KEY` | - | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted workflow tokens. Startup fails when encrypted tokens exist but the key is missing or cannot decrypt them |
 | `DEVLAKE_DB_HOST` | `localhost` | DevLake database host (read-only) |
 | `DEVLAKE_DB_PORT` | `3306` | DevLake database port |
 | `DEVLAKE_DB_USER` | - | DevLake database user |

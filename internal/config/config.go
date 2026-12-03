@@ -31,6 +31,12 @@ type Config struct {
 	AllowedOrigins []string
 	// LogClientIP enables logging of the caller address (personal data).
 	LogClientIP bool
+	// PullJSONBlockPrivate refuses workflow settings.pullJSONURL targets that
+	// resolve to private or loopback addresses (blocked by default).
+	PullJSONBlockPrivate bool
+	// PullJSONCAPath is an optional PEM bundle appended to the system roots for
+	// workflow settings.pullJSONURL requests.
+	PullJSONCAPath string
 
 	LogLevel  slog.Level
 	LogFormat string
@@ -42,6 +48,9 @@ type Config struct {
 	DashboardDBPassword string
 	DashboardDBName     string
 	DashboardDBCAPath   string
+	// ConfigEncryptionKey decrypts referenced workflow tokens stored by the
+	// dashboard. It must match the dashboard's CONFIG_ENCRYPTION_KEY.
+	ConfigEncryptionKey string
 
 	// DevLake database — target for workflow SQL queries (read-only).
 	DevlakeDBHost     string
@@ -61,6 +70,8 @@ func Load() Config {
 		MaxConcurrentExecutions: envInt("MAX_CONCURRENT_EXECUTIONS", 32),
 		AllowedOrigins:          parseAllowedOrigins(envOr("CORS_ALLOWED_ORIGINS", "*")),
 		LogClientIP:             envBool("LOG_CLIENT_IP", false),
+		PullJSONBlockPrivate:    envBool("PULL_JSON_BLOCK_PRIVATE", true),
+		PullJSONCAPath:          envOr("PULL_JSON_CA_PATH", ""),
 		LogLevel:                logging.ParseLevel(envOr("LOG_LEVEL", "INFO")),
 		LogFormat:               envOr("LOG_FORMAT", "json"),
 		DashboardDBHost:         envOr("DASHBOARD_DB_HOST", "localhost"),
@@ -69,6 +80,7 @@ func Load() Config {
 		DashboardDBPassword:     envOr("DASHBOARD_DB_PASSWORD", ""),
 		DashboardDBName:         envOr("DASHBOARD_DB_NAME", "dashboard"),
 		DashboardDBCAPath:       envOr("DASHBOARD_DB_CA_PATH", ""),
+		ConfigEncryptionKey:     envOr("CONFIG_ENCRYPTION_KEY", ""),
 		DevlakeDBHost:           envOr("DEVLAKE_DB_HOST", "localhost"),
 		DevlakeDBPort:           envOr("DEVLAKE_DB_PORT", "3306"),
 		DevlakeDBUser:           envOr("DEVLAKE_DB_USER", ""),
@@ -77,6 +89,24 @@ func Load() Config {
 		DevlakeDBCAPath:         envOr("DEVLAKE_DB_CA_PATH", ""),
 	}
 	return c
+}
+
+func (c Config) PullJSONRootCAs() (*x509.CertPool, error) {
+	if c.PullJSONCAPath == "" {
+		return nil, nil
+	}
+	pem, err := os.ReadFile(c.PullJSONCAPath)
+	if err != nil {
+		return nil, fmt.Errorf("read CA file %q: %w", c.PullJSONCAPath, err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("no valid certificates found in TLS CA bundle %q", c.PullJSONCAPath)
+	}
+	return pool, nil
 }
 
 func (c Config) HasDB() bool {
