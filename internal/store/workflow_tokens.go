@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -56,6 +57,26 @@ func (s *MySQLStore) EnableTokenEncryption(value string) error {
 	return nil
 }
 
+// CheckTokenEncryption verifies that encrypted workflow tokens can be read
+// before the service starts accepting workflow requests.
+func (s *MySQLStore) CheckTokenEncryption(ctx context.Context) error {
+	var value string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT token_value FROM workflow_tokens WHERE token_value LIKE ? LIMIT 1`,
+		encryptedTokenPrefix+"%").Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check encrypted workflow tokens: %w", err)
+	}
+	if s.secrets == nil {
+		return errors.New("encrypted workflow tokens exist but CONFIG_ENCRYPTION_KEY is not set")
+	}
+	_, err = s.decryptWorkflowToken(value)
+	return err
+}
+
 // ResolveWorkflowToken returns a value for a workflow settings token reference.
 // The executor is intentionally read-only and accesses this shared table directly.
 func (s *MySQLStore) ResolveWorkflowToken(ctx context.Context, key string) (string, error) {
@@ -66,6 +87,10 @@ func (s *MySQLStore) ResolveWorkflowToken(ctx context.Context, key string) (stri
 	if !strings.HasPrefix(value, encryptedTokenPrefix) {
 		return value, nil
 	}
+	return s.decryptWorkflowToken(value)
+}
+
+func (s *MySQLStore) decryptWorkflowToken(value string) (string, error) {
 	if s.secrets == nil {
 		return "", errors.New("workflow token is encrypted but CONFIG_ENCRYPTION_KEY is not set")
 	}

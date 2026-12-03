@@ -348,3 +348,15 @@ func TestResolveWorkflowTokenEncryptedWithoutKeyFails(t *testing.T) {
 		t.Fatalf("ResolveWorkflowToken error = %v", err)
 	}
 }
+
+func TestCheckTokenEncryptionFailsWithoutKey(t *testing.T) {
+	s := newFakeStore(t, func(q string, _ []driver.Value) fakeResult {
+		if !strings.Contains(q, "token_value LIKE") {
+			t.Fatalf("unexpected query: %s", q)
+		}
+		return fakeResult{cols: []string{"token_value"}, rows: [][]driver.Value{{encryptedTokenPrefix + "value"}}}
+	})
+	if err := s.CheckTokenEncryption(context.Background()); err == nil || !strings.Contains(err.Error(), "CONFIG_ENCRYPTION_KEY") {
+		t.Fatalf("CheckTokenEncryption error = %v", err)
+	}
+}

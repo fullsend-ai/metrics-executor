@@ -73,7 +73,7 @@ All configuration is via environment variables. See `env.example` for the comple
 | `DASHBOARD_DB_PASSWORD` | | Definitions database password |
 | `DASHBOARD_DB_NAME` | `dashboard` | Definitions database name (required to enable workflows) |
 | `DASHBOARD_DB_CA_PATH` | | CA bundle for TLS to the definitions database |
-| `CONFIG_ENCRYPTION_KEY` | | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted `@token-key` workflow references |
+| `CONFIG_ENCRYPTION_KEY` | | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted `@token-key` workflow references. Startup fails when encrypted tokens exist but the key is missing or invalid |
 | `DEVLAKE_DB_HOST` | `localhost` | DevLake database host |
 | `DEVLAKE_DB_PORT` | `3306` | DevLake database port |
 | `DEVLAKE_DB_USER` | | DevLake database user |

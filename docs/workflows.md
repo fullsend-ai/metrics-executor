@@ -312,7 +312,7 @@ Response `500`: execution error with `{"error": "..."}`.
 | `DASHBOARD_DB_PASSWORD` | - | Dashboard database password |
 | `DASHBOARD_DB_NAME` | `dashboard` | Dashboard database name |
 | `DASHBOARD_DB_CA_PATH` | - | Path to CA certificate for TLS |
-| `CONFIG_ENCRYPTION_KEY` | - | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted workflow tokens |
+| `CONFIG_ENCRYPTION_KEY` | - | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted workflow tokens. Startup fails when encrypted tokens exist but the key is missing or cannot decrypt them |
 | `DEVLAKE_DB_HOST` | `localhost` | DevLake database host (read-only) |
 | `DEVLAKE_DB_PORT` | `3306` | DevLake database port |
 | `DEVLAKE_DB_USER` | - | DevLake database user |

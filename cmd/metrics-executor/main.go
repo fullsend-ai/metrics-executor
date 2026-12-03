@@ -90,6 +90,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if err := workflowStore.EnableTokenEncryption(cfg.ConfigEncryptionKey); err != nil {
 			return fmt.Errorf("CONFIG_ENCRYPTION_KEY: %w", err)
 		}
+		if err := workflowStore.CheckTokenEncryption(ctx); err != nil {
+			return fmt.Errorf("workflow token encryption: %w", err)
+		}
 		wfCache := cache.New(workflowStore)
 		wfCache.Start(cfg.RefreshInterval)
 		defer wfCache.Stop()
