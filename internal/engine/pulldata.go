@@ -35,7 +35,7 @@ func (e *Engine) startPullData(ctx context.Context, script string, input map[str
 			}
 		}()
 		data, err := runPullDataScript(ctx, script, input, wfName, e.scriptTimeout, e.tokenResolver,
-			e.puller.client, func(key string) bool { return e.allowsWorkflowToken(wfName, key) })
+			e.puller.client)
 		ch <- pullDataResult{context: data, err: err}
 	}()
 	return ch
@@ -64,7 +64,7 @@ func clonePullDataValue(value any) any {
 	}
 }
 
-func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client, allowsToken func(string) bool) (map[string]any, error) {
+func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client) (map[string]any, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -82,7 +82,7 @@ func runPullDataScript(ctx context.Context, script string, input map[string]any,
 	if err := vm.Set("context", data); err != nil {
 		return nil, err
 	}
-	if err := vm.Set("tokens", tokenAPI(vm, ctx, tokens, allowsToken)); err != nil {
+	if err := vm.Set("tokens", tokenAPI(vm, ctx, tokens)); err != nil {
 		return nil, err
 	}
 	if err := vm.Set("rest", restAPI(vm, ctx, client)); err != nil {
@@ -94,7 +94,7 @@ func runPullDataScript(ctx context.Context, script string, input map[string]any,
 	return data, nil
 }
 
-func tokenAPI(vm *goja.Runtime, ctx context.Context, tokens WorkflowTokenResolver, allowsToken func(string) bool) map[string]func(goja.FunctionCall) goja.Value {
+func tokenAPI(vm *goja.Runtime, ctx context.Context, tokens WorkflowTokenResolver) map[string]func(goja.FunctionCall) goja.Value {
 	return map[string]func(goja.FunctionCall) goja.Value{"get": func(call goja.FunctionCall) goja.Value {
 		if tokens == nil {
 			panic(vm.NewGoError(fmt.Errorf("workflow token store is not configured")))
@@ -102,9 +102,6 @@ func tokenAPI(vm *goja.Runtime, ctx context.Context, tokens WorkflowTokenResolve
 		key := strings.TrimSpace(call.Argument(0).String())
 		if !workflowTokenKeyRe.MatchString(key) {
 			panic(vm.NewGoError(fmt.Errorf("invalid workflow token key")))
-		}
-		if !allowsToken(key) {
-			panic(vm.NewGoError(fmt.Errorf("workflow is not authorized to resolve token %q", key)))
 		}
 		value, err := tokens.ResolveWorkflowToken(ctx, key)
 		if err != nil {

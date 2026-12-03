@@ -208,10 +208,7 @@ func TestExecute_ResolvesBearerTokenReference(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	eng := New(&mockRunner{},
-		WithPullJSONAllowPrivate(true),
-		WithWorkflowTokenResolver(testTokenResolver{"metrics": "stored-token"}),
-		WithWorkflowTokenAccess(map[string][]string{"wf": {"metrics"}}))
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithWorkflowTokenResolver(testTokenResolver{"metrics": "stored-token"}))
 	wf := &store.Workflow{
 		Name:         "wf",
 		InputScript:  `(input)`,

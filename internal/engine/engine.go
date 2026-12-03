@@ -37,7 +37,6 @@ type Engine struct {
 	scriptTimeout        time.Duration
 	puller               *jsonPuller
 	tokenResolver        WorkflowTokenResolver
-	workflowTokenAccess  map[string]map[string]struct{}
 	pullJSONAllowPrivate bool
 	pullJSONRootCAs      *x509.CertPool
 }
@@ -66,19 +65,6 @@ func WithWorkflowTokenResolver(resolver WorkflowTokenResolver) Option {
 	return func(e *Engine) { e.tokenResolver = resolver }
 }
 
-func WithWorkflowTokenAccess(access map[string][]string) Option {
-	return func(e *Engine) {
-		e.workflowTokenAccess = make(map[string]map[string]struct{}, len(access))
-		for workflow, keys := range access {
-			allowed := make(map[string]struct{}, len(keys))
-			for _, key := range keys {
-				allowed[key] = struct{}{}
-			}
-			e.workflowTokenAccess[workflow] = allowed
-		}
-	}
-}
-
 func New(runner QueryRunner, opts ...Option) *Engine {
 	e := &Engine{runner: runner, scriptTimeout: DefaultScriptTimeout}
 	for _, opt := range opts {
@@ -95,13 +81,13 @@ type pullJSONResult struct {
 
 // startPullJSON fetches settings.pullJSONURL concurrently with the SQL stages.
 // It returns nil when the workflow has no URL configured.
-func (e *Engine) startPullJSON(ctx context.Context, settings WorkflowSettings, wfName string) <-chan pullJSONResult {
+func (e *Engine) startPullJSON(ctx context.Context, settings WorkflowSettings) <-chan pullJSONResult {
 	if settings.PullJSONURL == "" {
 		return nil
 	}
 	ch := make(chan pullJSONResult, 1)
 	go func() {
-		bearerToken, err := e.resolvePullJSONBearerToken(ctx, wfName, settings.PullJSONBearerToken)
+		bearerToken, err := e.resolvePullJSONBearerToken(ctx, settings.PullJSONBearerToken)
 		if err != nil {
 			ch <- pullJSONResult{err: err}
 			return
@@ -112,31 +98,18 @@ func (e *Engine) startPullJSON(ctx context.Context, settings WorkflowSettings, w
 	return ch
 }
 
-func (e *Engine) resolvePullJSONBearerToken(ctx context.Context, wfName, value string) (string, error) {
+func (e *Engine) resolvePullJSONBearerToken(ctx context.Context, value string) (string, error) {
 	if value == "" || !strings.HasPrefix(value, "@") {
 		return value, nil
 	}
 	if e.tokenResolver == nil {
 		return "", errors.New("workflow token store is not configured")
 	}
-	key := strings.TrimPrefix(value, "@")
-	if !e.allowsWorkflowToken(wfName, key) {
-		return "", fmt.Errorf("workflow %q is not authorized to resolve token %q", wfName, key)
-	}
-	token, err := e.tokenResolver.ResolveWorkflowToken(ctx, key)
+	token, err := e.tokenResolver.ResolveWorkflowToken(ctx, strings.TrimPrefix(value, "@"))
 	if err != nil {
 		return "", fmt.Errorf("resolve workflow token: %w", err)
 	}
 	return token, nil
-}
-
-func (e *Engine) allowsWorkflowToken(wfName, key string) bool {
-	allowed, ok := e.workflowTokenAccess[wfName]
-	if !ok {
-		return false
-	}
-	_, ok = allowed[key]
-	return ok
 }
 
 func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[string]any) (any, error) {
@@ -157,7 +130,7 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 	logger.DebugContext(ctx, "input transform completed", "workflow", wf.Name, "duration_ms", inputDuration.Milliseconds(), "param_keys", getKeys(params))
 
 	pullStart := time.Now()
-	pullCh := e.startPullJSON(ctx, settings, wf.Name)
+	pullCh := e.startPullJSON(ctx, settings)
 	pullDataCh := e.startPullData(ctx, wf.PullDataScript, params, wf.Name)
 
 	// Execute queries

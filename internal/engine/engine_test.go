@@ -39,12 +39,8 @@ func TestExecute_PullDataRESTAndContext(t *testing.T) {
 	}))
 	defer server.Close()
 
-	eng := New(&mockRunner{},
-		WithPullJSONAllowPrivate(true),
-		WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}),
-		WithWorkflowTokenAccess(map[string][]string{"wf": {"api"}}))
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}))
 	wf := &store.Workflow{
-		Name:        "wf",
 		InputScript: `({team: input.team})`,
 		PullDataScript: `
 			const response = rest.get('` + server.URL + `', {
@@ -62,20 +58,6 @@ func TestExecute_PullDataRESTAndContext(t *testing.T) {
 	remote := result.(map[string]any)["remote"].([]any)
 	if len(remote) != 1 || remote[0] != "one" {
 		t.Fatalf("remote = %#v", remote)
-	}
-}
-
-func TestExecute_PullDataRejectsUnauthorizedToken(t *testing.T) {
-	eng := New(&mockRunner{}, WithWorkflowTokenResolver(mockTokenResolver{"api": "secret"}))
-	wf := &store.Workflow{
-		Name:           "wf",
-		PullDataScript: `tokens.get('api')`,
-		OutputScript:   `({})`,
-	}
-
-	_, err := eng.Execute(context.Background(), wf, map[string]any{})
-	if err == nil || !strings.Contains(err.Error(), `not authorized to resolve token "api"`) {
-		t.Fatalf("Execute error = %v", err)
 	}
 }
 

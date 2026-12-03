@@ -74,8 +74,8 @@ queries and `settings.pullJSONURL`. It receives the transformed `input`, a mutab
 object, `tokens.get(key)`, and the `rest` client. Every property added to `context` is available
 to `output.js` as `context`. The script's return value is ignored.
 
-`tokens.get(key)` resolves a value from workflow token storage only when the workflow is
-explicitly allowed to use that key by `WORKFLOW_TOKEN_ACCESS`. `rest` supports
+`tokens.get(key)` resolves a value from workflow token storage. Token access is not yet
+restricted per workflow, so only trusted workflow authors should use it. `rest` supports
 `get`, `post`, `put`, `patch`, `delete`, and `request(method, url, options)`. Options accept
 `headers`, `query`, and `body`; object bodies are encoded as JSON. A response has `ok`,
 `status`, `headers`, `text`, and, for JSON responses, `json`. Requests use the same outbound
@@ -241,7 +241,7 @@ SQL queries are unaffected: a workflow can use `pullJSONURL`, SQL queries, or bo
 - The response must be valid JSON with a 2xx status, at most 20 MiB, and arrive within 20 seconds. Otherwise the request fails with `500` and a `pull_json:` error.
 - Link-local (cloud metadata), multicast, unspecified, private, and loopback addresses are refused by default. Set `PULL_JSON_BLOCK_PRIVATE=false` only when a private endpoint is required. The check runs on the dialed address, so redirects and DNS changes can't bypass it.
 - Invalid settings JSON fails the request with a `settings:` error.
-- `pulledJSON` is only available to the output transform, not to the input transform or as an SQL named parameter. The URL is static. A literal bearer token is stored in the workflow definition; prefer an `@token-key` reference managed in the dashboard. The executor reads referenced values directly from the shared configuration database. Add each allowed workflow/key pair to `WORKFLOW_TOKEN_ACCESS`; token references are denied unless they are listed. If the dashboard encrypts tokens, set its matching `CONFIG_ENCRYPTION_KEY` on this service.
+- `pulledJSON` is only available to the output transform, not to the input transform or as an SQL named parameter. The URL is static. A literal bearer token is stored in the workflow definition; prefer an `@token-key` reference managed in the dashboard. The executor reads referenced values directly from the shared configuration database. If the dashboard encrypts tokens, set its matching `CONFIG_ENCRYPTION_KEY` on this service.
 
 Example: with `settings` set to `{"pullJSONURL": "https://example.com/targets.json"}` and the URL returning `{"targets": {"org/repo-a": 24}}`, the output transform can combine it with SQL results:
 
@@ -313,7 +313,6 @@ Response `500`: execution error with `{"error": "..."}`.
 | `DASHBOARD_DB_NAME` | `dashboard` | Dashboard database name |
 | `DASHBOARD_DB_CA_PATH` | - | Path to CA certificate for TLS |
 | `CONFIG_ENCRYPTION_KEY` | - | 32-byte base64- or hex-encoded key shared with the dashboard; decrypts encrypted workflow tokens. Startup fails when encrypted tokens exist but the key is missing or cannot decrypt them |
-| `WORKFLOW_TOKEN_ACCESS` | `{}` | JSON object mapping workflow names to the token keys they may resolve. Token references are denied by default |
 | `DEVLAKE_DB_HOST` | `localhost` | DevLake database host (read-only) |
 | `DEVLAKE_DB_PORT` | `3306` | DevLake database port |
 | `DEVLAKE_DB_USER` | - | DevLake database user |

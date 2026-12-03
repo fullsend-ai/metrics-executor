@@ -51,11 +51,6 @@ func main() {
 // run returns instead of calling os.Exit so that deferred cleanup (cache
 // refresher, database pools) always executes.
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
-	tokenAccess, err := cfg.WorkflowTokenAccess()
-	if err != nil {
-		return err
-	}
-
 	var (
 		wfStore  server.WorkflowStore
 		wfEngine server.WorkflowEngine
@@ -113,8 +108,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			engine.WithScriptTimeout(cfg.ScriptTimeout),
 			engine.WithPullJSONAllowPrivate(!cfg.PullJSONBlockPrivate),
 			engine.WithPullJSONRootCAs(pullJSONRootCAs),
-			engine.WithWorkflowTokenResolver(workflowStore),
-			engine.WithWorkflowTokenAccess(tokenAccess))
+			engine.WithWorkflowTokenResolver(workflowStore))
 		logger.Info("script timeout", "timeout", cfg.ScriptTimeout)
 
 		if devlakeDB == dashDB {

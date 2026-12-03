@@ -3,8 +3,6 @@ package config
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -53,9 +51,6 @@ type Config struct {
 	// ConfigEncryptionKey decrypts referenced workflow tokens stored by the
 	// dashboard. It must match the dashboard's CONFIG_ENCRYPTION_KEY.
 	ConfigEncryptionKey string
-	// WorkflowTokenAccessJSON maps workflow names to the token keys they may
-	// resolve. An empty object denies all token references.
-	WorkflowTokenAccessJSON string
 
 	// DevLake database — target for workflow SQL queries (read-only).
 	DevlakeDBHost     string
@@ -86,7 +81,6 @@ func Load() Config {
 		DashboardDBName:         envOr("DASHBOARD_DB_NAME", "dashboard"),
 		DashboardDBCAPath:       envOr("DASHBOARD_DB_CA_PATH", ""),
 		ConfigEncryptionKey:     envOr("CONFIG_ENCRYPTION_KEY", ""),
-		WorkflowTokenAccessJSON: envOr("WORKFLOW_TOKEN_ACCESS", "{}"),
 		DevlakeDBHost:           envOr("DEVLAKE_DB_HOST", "localhost"),
 		DevlakeDBPort:           envOr("DEVLAKE_DB_PORT", "3306"),
 		DevlakeDBUser:           envOr("DEVLAKE_DB_USER", ""),
@@ -95,27 +89,6 @@ func Load() Config {
 		DevlakeDBCAPath:         envOr("DEVLAKE_DB_CA_PATH", ""),
 	}
 	return c
-}
-
-func (c Config) WorkflowTokenAccess() (map[string][]string, error) {
-	var access map[string][]string
-	if err := json.Unmarshal([]byte(c.WorkflowTokenAccessJSON), &access); err != nil {
-		return nil, fmt.Errorf("parse WORKFLOW_TOKEN_ACCESS: %w", err)
-	}
-	if access == nil {
-		return map[string][]string{}, nil
-	}
-	for workflow, keys := range access {
-		if strings.TrimSpace(workflow) == "" {
-			return nil, errors.New("WORKFLOW_TOKEN_ACCESS contains an empty workflow name")
-		}
-		for _, key := range keys {
-			if strings.TrimSpace(key) == "" {
-				return nil, fmt.Errorf("WORKFLOW_TOKEN_ACCESS contains an empty token key for workflow %q", workflow)
-			}
-		}
-	}
-	return access, nil
 }
 
 func (c Config) PullJSONRootCAs() (*x509.CertPool, error) {
