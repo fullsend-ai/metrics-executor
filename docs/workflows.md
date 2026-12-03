@@ -97,6 +97,24 @@ context.externalMetrics = response.json;
 ({ sql: results, external: context.externalMetrics })
 ```
 
+### Jira accessor
+
+Workflow scripts can call `jira.search(jql)` to search Jira with the authenticated
+Org Pulse caller's personal Jira token. The token is read from the shared configuration
+database and is never exposed to JavaScript. The method returns an issue array (up to
+100 results), or `{error: "..."}` when the caller has no personal Jira token or the
+request fails.
+
+```javascript
+var issues = jira.search('project = OPS AND statusCategory != Done');
+if (!Array.isArray(issues)) throw new Error(issues.error);
+context.openIssueCount = issues.length;
+```
+
+The executor trusts `X-Workflow-User-Email` only because it is reachable exclusively
+through the authenticated Org Pulse production-workflow proxy. Direct callers do not
+have a user identity and cannot use the accessor.
+
 ### Workflow Query
 
 | Field | Type | Description |

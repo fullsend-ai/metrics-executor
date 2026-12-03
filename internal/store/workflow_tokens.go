@@ -18,6 +18,12 @@ type secretBox struct {
 	aead cipher.AEAD
 }
 
+type PersonalJiraCredentials struct {
+	Endpoint string
+	Username string
+	Token    string
+}
+
 func ParseSecretKey(value string) ([]byte, error) {
 	value = strings.TrimSpace(value)
 	if key, err := base64.StdEncoding.DecodeString(value); err == nil && len(key) == 32 {
@@ -94,6 +100,10 @@ func (s *MySQLStore) decryptWorkflowToken(value string) (string, error) {
 	if s.secrets == nil {
 		return "", errors.New("workflow token is encrypted but CONFIG_ENCRYPTION_KEY is not set")
 	}
+	return s.decrypt(value)
+}
+
+func (s *MySQLStore) decrypt(value string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, encryptedTokenPrefix))
 	if err != nil {
 		return "", fmt.Errorf("decode workflow token: %w", err)
@@ -107,4 +117,46 @@ func (s *MySQLStore) decryptWorkflowToken(value string) (string, error) {
 		return "", fmt.Errorf("decrypt workflow token: %w", err)
 	}
 	return string(plain), nil
+}
+
+func (s *MySQLStore) ResolvePersonalJira(ctx context.Context, email string) (PersonalJiraCredentials, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT config_key, COALESCE(config_value, '') FROM entity_config
+		 WHERE entity_type = 'user' AND entity_id = ? AND config_key IN
+		 ('personal_jira_endpoint', 'personal_jira_token', 'personal_jira_username')`, email)
+	if err != nil {
+		return PersonalJiraCredentials{}, fmt.Errorf("query personal Jira configuration: %w", err)
+	}
+	defer rows.Close()
+
+	values := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return PersonalJiraCredentials{}, fmt.Errorf("scan personal Jira configuration: %w", err)
+		}
+		if strings.HasPrefix(value, encryptedTokenPrefix) {
+			if s.secrets == nil {
+				return PersonalJiraCredentials{}, errors.New("personal Jira token is encrypted but CONFIG_ENCRYPTION_KEY is not set")
+			}
+			value, err = s.decrypt(value)
+			if err != nil {
+				return PersonalJiraCredentials{}, fmt.Errorf("decrypt personal Jira token: %w", err)
+			}
+		}
+		values[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return PersonalJiraCredentials{}, fmt.Errorf("read personal Jira configuration: %w", err)
+	}
+
+	credentials := PersonalJiraCredentials{
+		Endpoint: values["personal_jira_endpoint"],
+		Username: values["personal_jira_username"],
+		Token:    values["personal_jira_token"],
+	}
+	if credentials.Endpoint == "" || credentials.Token == "" {
+		return PersonalJiraCredentials{}, errors.New("no personal Jira token configured")
+	}
+	return credentials, nil
 }

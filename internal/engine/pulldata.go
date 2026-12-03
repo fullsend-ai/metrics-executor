@@ -35,7 +35,7 @@ func (e *Engine) startPullData(ctx context.Context, script string, input map[str
 			}
 		}()
 		data, err := runPullDataScript(ctx, script, input, wfName, e.scriptTimeout, e.tokenResolver,
-			e.puller.client)
+			e.puller.client, e.personalJiraResolver)
 		ch <- pullDataResult{context: data, err: err}
 	}()
 	return ch
@@ -64,7 +64,7 @@ func clonePullDataValue(value any) any {
 	}
 }
 
-func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client) (map[string]any, error) {
+func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client, jiraResolver PersonalJiraResolver) (map[string]any, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -86,6 +86,9 @@ func runPullDataScript(ctx context.Context, script string, input map[string]any,
 		return nil, err
 	}
 	if err := vm.Set("rest", restAPI(vm, ctx, client)); err != nil {
+		return nil, err
+	}
+	if err := vm.Set("jira", jiraAPI(vm, ctx, jiraResolver, client)); err != nil {
 		return nil, err
 	}
 	if _, err := runScript(ctx, vm, script, 0); err != nil {

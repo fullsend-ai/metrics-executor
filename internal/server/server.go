@@ -18,6 +18,7 @@ import (
 
 	"github.com/fullsend-ai/metrics-executor/internal/logging"
 	"github.com/fullsend-ai/metrics-executor/internal/store"
+	"github.com/fullsend-ai/metrics-executor/internal/workflowidentity"
 )
 
 type Pinger interface {
@@ -86,7 +87,7 @@ func NewWithOptions(opts Options, s WorkflowStore, e WorkflowEngine, pingers ...
 }
 
 func (s *Server) Handler() http.Handler {
-	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withCORSConfig(s.opts.AllowedOrigins, s.mux))))
+	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withWorkflowIdentity(withCORSConfig(s.opts.AllowedOrigins, s.mux)))))
 }
 
 func (s *Server) routes() {
@@ -328,6 +329,17 @@ func withRequestID(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", reqID)
 
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func withWorkflowIdentity(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		email := r.Header.Get(workflowidentity.HeaderEmail)
+		if email == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(workflowidentity.WithUser(r.Context(), workflowidentity.User{Email: email})))
 	})
 }
 

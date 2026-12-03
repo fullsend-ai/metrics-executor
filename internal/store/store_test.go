@@ -360,3 +360,26 @@ func TestCheckTokenEncryptionFailsWithoutKey(t *testing.T) {
 		t.Fatalf("CheckTokenEncryption error = %v", err)
 	}
 }
+
+func TestResolvePersonalJira(t *testing.T) {
+	s := newFakeStore(t, func(q string, args []driver.Value) fakeResult {
+		if !strings.Contains(q, "FROM entity_config") || args[0] != "person@example.com" {
+			t.Fatalf("unexpected query %q with args %v", q, args)
+		}
+		return fakeResult{
+			cols: []string{"config_key", "config_value"},
+			rows: [][]driver.Value{
+				{"personal_jira_endpoint", "https://jira.example.com"},
+				{"personal_jira_username", "person@example.com"},
+				{"personal_jira_token", "jira-token"},
+			},
+		}
+	})
+	credentials, err := s.ResolvePersonalJira(context.Background(), "person@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credentials.Endpoint != "https://jira.example.com" || credentials.Username != "person@example.com" || credentials.Token != "jira-token" {
+		t.Fatalf("credentials = %#v", credentials)
+	}
+}

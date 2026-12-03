@@ -13,6 +13,7 @@ import (
 
 	"github.com/fullsend-ai/metrics-executor/internal/logging"
 	"github.com/fullsend-ai/metrics-executor/internal/store"
+	"github.com/fullsend-ai/metrics-executor/internal/workflowidentity"
 )
 
 type mockRunner struct {
@@ -28,6 +29,58 @@ func (m mockTokenResolver) ResolveWorkflowToken(_ context.Context, key string) (
 		return "", errors.New("not found")
 	}
 	return value, nil
+}
+
+type mockPersonalJiraResolver struct {
+	credentials store.PersonalJiraCredentials
+}
+
+func (m mockPersonalJiraResolver) ResolvePersonalJira(_ context.Context, _ string) (store.PersonalJiraCredentials, error) {
+	return m.credentials, nil
+}
+
+func TestExecute_JiraSearchUsesForwardedUser(t *testing.T) {
+	jira := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, token, ok := r.BasicAuth()
+		if !ok || user != "person@example.com" || token != "jira-token" {
+			t.Fatalf("basic auth = %q, %q, %t", user, token, ok)
+		}
+		_, _ = w.Write([]byte(`{"issues":[{"key":"OPS-1"}]}`))
+	}))
+	defer jira.Close()
+
+	eng := New(&mockRunner{},
+		WithPullJSONAllowPrivate(true),
+		WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{
+			Endpoint: jira.URL,
+			Username: "person@example.com",
+			Token:    "jira-token",
+		}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `var issues = jira.search("project = OPS"); if (!Array.isArray(issues)) throw new Error(issues.error); ({key: issues[0].key})`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["key"] != "OPS-1" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchRequiresForwardedUser(t *testing.T) {
+	eng := New(&mockRunner{})
+	result, err := eng.Execute(context.Background(), &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `({error: jira.search("project = OPS").error})`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["error"] != "Jira queries require an authenticated user" {
+		t.Fatalf("result = %#v", result)
+	}
 }
 
 func TestExecute_PullDataRESTAndContext(t *testing.T) {

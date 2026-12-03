@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"sort"
 	"strings"
@@ -28,6 +29,10 @@ type WorkflowTokenResolver interface {
 	ResolveWorkflowToken(ctx context.Context, key string) (string, error)
 }
 
+type PersonalJiraResolver interface {
+	ResolvePersonalJira(ctx context.Context, email string) (store.PersonalJiraCredentials, error)
+}
+
 // DefaultScriptTimeout bounds the wall-clock time of a single input or output
 // transform so a runaway script cannot pin a CPU core indefinitely.
 const DefaultScriptTimeout = 30 * time.Second
@@ -37,6 +42,7 @@ type Engine struct {
 	scriptTimeout        time.Duration
 	puller               *jsonPuller
 	tokenResolver        WorkflowTokenResolver
+	personalJiraResolver PersonalJiraResolver
 	pullJSONAllowPrivate bool
 	pullJSONRootCAs      *x509.CertPool
 }
@@ -63,6 +69,10 @@ func WithPullJSONRootCAs(rootCAs *x509.CertPool) Option {
 
 func WithWorkflowTokenResolver(resolver WorkflowTokenResolver) Option {
 	return func(e *Engine) { e.tokenResolver = resolver }
+}
+
+func WithPersonalJiraResolver(resolver PersonalJiraResolver) Option {
+	return func(e *Engine) { e.personalJiraResolver = resolver }
 }
 
 func New(runner QueryRunner, opts ...Option) *Engine {
@@ -120,7 +130,7 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 
 	// Input transform
 	inputStart := time.Now()
-	params, err := runInputTransform(ctx, wf.InputScript, input, wf.Name, e.scriptTimeout)
+	params, err := runInputTransform(ctx, wf.InputScript, input, wf.Name, e.scriptTimeout, e.personalJiraResolver, e.puller.client)
 	if err != nil {
 		return nil, fmt.Errorf("input transform: %w", err)
 	}
@@ -174,7 +184,7 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 
 	// Output transform
 	outputStart := time.Now()
-	output, err := runOutputTransform(ctx, wf.OutputScript, input, results, extra, wf.Name, e.scriptTimeout)
+	output, err := runOutputTransform(ctx, wf.OutputScript, input, results, extra, wf.Name, e.scriptTimeout, e.personalJiraResolver, e.puller.client)
 	if err != nil {
 		return nil, fmt.Errorf("output transform: %w", err)
 	}
@@ -185,7 +195,7 @@ func (e *Engine) Execute(ctx context.Context, wf *store.Workflow, input map[stri
 	return output, nil
 }
 
-func runInputTransform(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration) (map[string]any, error) {
+func runInputTransform(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, jiraResolver PersonalJiraResolver, client *http.Client) (map[string]any, error) {
 	if script == "" {
 		return input, nil
 	}
@@ -197,6 +207,9 @@ func runInputTransform(ctx context.Context, script string, input map[string]any,
 		return nil, err
 	}
 	if err := vm.Set("input", input); err != nil {
+		return nil, err
+	}
+	if err := vm.Set("jira", jiraAPI(vm, ctx, jiraResolver, client)); err != nil {
 		return nil, err
 	}
 
@@ -213,7 +226,7 @@ func runInputTransform(ctx context.Context, script string, input map[string]any,
 	return m, nil
 }
 
-func runOutputTransform(ctx context.Context, script string, input map[string]any, results map[string]any, extra map[string]any, wfName string, timeout time.Duration) (any, error) {
+func runOutputTransform(ctx context.Context, script string, input map[string]any, results map[string]any, extra map[string]any, wfName string, timeout time.Duration, jiraResolver PersonalJiraResolver, client *http.Client) (any, error) {
 	if script == "" {
 		return results, nil
 	}
@@ -234,6 +247,9 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 		if err := vm.Set(k, v); err != nil {
 			return nil, err
 		}
+	}
+	if err := vm.Set("jira", jiraAPI(vm, ctx, jiraResolver, client)); err != nil {
+		return nil, err
 	}
 
 	val, err := runScript(ctx, vm, script, timeout)
