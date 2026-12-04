@@ -71,6 +71,33 @@ See README.md for the full table.
 - Tests use `net/http/httptest` for HTTP tests and mock interfaces for database access
 - No comments unless the "why" is non-obvious
 
+## Security invariants
+
+The executor runs author-written code for any caller. Check every change that adds a
+script-visible capability, reads a request header, or handles credentials against these
+rules. Background: [Jira accessor](docs/workflows.md#jira-accessor) and
+[Endpoints](docs/workflows.md#endpoints) in `docs/workflows.md`, and the
+[release-readiness audit](docs/security/release-readiness.md).
+
+- **Workflow endpoints are unauthenticated.** `GET/POST /workflows/{name}` has no
+  authentication, so treat every request header, query parameter, and body field as
+  attacker-controlled. Trust a caller identity only after cryptographic verification —
+  today the HMAC-signed `X-Workflow-User-*` headers checked by `withWorkflowIdentity`
+  (`internal/workflowidentity`). Never take identity or authorization from an unsigned
+  header.
+- **Workflow scripts are untrusted.** Workflow authors write the input, output, and
+  pull-data scripts, which then run for whoever calls the workflow. Never give a script a
+  capability backed by the caller's credentials if that script can also reach the network
+  (`jira` is withheld from `pulldata.js` because it has `rest.*`). Keep caller credentials
+  in Go; scripts get results, never the caller's tokens.
+- **Caller credentials need HTTPS.** Outbound requests that carry credentials resolved for
+  the caller must require HTTPS and refuse redirects that change scheme or host (see
+  `internal/engine/jira.go`). `netguard` limits which addresses are dialed but does not
+  enforce TLS, and `checkPullJSONURL` accepts `http`.
+- **Script I/O honors the script deadline.** Every I/O call a script can trigger must use
+  the script phase's context from `scriptContext`, so it stops at `SCRIPT_TIMEOUT_SECONDS`
+  or when the client disconnects.
+
 ## Commit style
 
 [Conventional Commits](https://www.conventionalcommits.org/):
