@@ -200,6 +200,8 @@ func runInputTransform(ctx context.Context, script string, input map[string]any,
 		return input, nil
 	}
 
+	ctx, cancel := scriptContext(ctx, timeout)
+	defer cancel()
 	logger := logging.FromContext(ctx)
 
 	vm := goja.New()
@@ -213,7 +215,7 @@ func runInputTransform(ctx context.Context, script string, input map[string]any,
 		return nil, err
 	}
 
-	val, err := runScript(ctx, vm, script, timeout)
+	val, err := runScriptWithContext(ctx, vm, script, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +233,8 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 		return results, nil
 	}
 
+	ctx, cancel := scriptContext(ctx, timeout)
+	defer cancel()
 	logger := logging.FromContext(ctx)
 
 	vm := goja.New()
@@ -252,7 +256,7 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 		return nil, err
 	}
 
-	val, err := runScript(ctx, vm, script, timeout)
+	val, err := runScriptWithContext(ctx, vm, script, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -263,11 +267,19 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 // is cancelled. goja can only interrupt JavaScript code, not native built-ins
 // such as a single long-running regular expression match.
 func runScript(ctx context.Context, vm *goja.Runtime, script string, timeout time.Duration) (goja.Value, error) {
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
+	ctx, cancel := scriptContext(ctx, timeout)
+	defer cancel()
+	return runScriptWithContext(ctx, vm, script, timeout)
+}
+
+func scriptContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return ctx, func() {}
 	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func runScriptWithContext(ctx context.Context, vm *goja.Runtime, script string, timeout time.Duration) (goja.Value, error) {
 	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stop()
 

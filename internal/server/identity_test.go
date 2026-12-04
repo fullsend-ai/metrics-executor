@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/fullsend-ai/metrics-executor/internal/store"
 	"github.com/fullsend-ai/metrics-executor/internal/workflowidentity"
@@ -24,12 +26,29 @@ func (e *identityEngine) Execute(ctx context.Context, _ *store.Workflow, _ map[s
 
 func TestWorkflowHandlerPassesForwardedUserIdentity(t *testing.T) {
 	eng := &identityEngine{}
-	srv := workflowServer(t, Options{}, eng)
+	key := "shared-secret"
+	srv := workflowServer(t, Options{WorkflowIdentitySigningKey: key}, eng)
+	req := httptest.NewRequest(http.MethodGet, "/workflows/wf", nil)
+	email := "person@example.com"
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set(workflowidentity.HeaderEmail, email)
+	req.Header.Set(workflowidentity.HeaderTimestamp, timestamp)
+	req.Header.Set(workflowidentity.HeaderSignature, workflowidentity.Sign([]byte(key), email, timestamp, req.Method, req.URL.Path))
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	if eng.email != email {
+		t.Fatalf("forwarded email = %q", eng.email)
+	}
+}
+
+func TestWorkflowHandlerIgnoresUnsignedUserIdentity(t *testing.T) {
+	eng := &identityEngine{}
+	srv := workflowServer(t, Options{WorkflowIdentitySigningKey: "shared-secret"}, eng)
 	req := httptest.NewRequest(http.MethodGet, "/workflows/wf", nil)
 	req.Header.Set(workflowidentity.HeaderEmail, "person@example.com")
 	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
 
-	if eng.email != "person@example.com" {
-		t.Fatalf("forwarded email = %q", eng.email)
+	if eng.email != "" {
+		t.Fatalf("unsigned identity was accepted for %q", eng.email)
 	}
 }

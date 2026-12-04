@@ -99,7 +99,7 @@ context.externalMetrics = response.json;
 
 ### Jira accessor
 
-Workflow scripts can call `jira.search(jql)` to search Jira with the authenticated
+Input and output scripts can call `jira.search(jql)` to search Jira with the authenticated
 Org Pulse caller's personal Jira token. The token is read from the shared configuration
 database and is never exposed to JavaScript. The method returns an issue array (up to
 100 results), or `{error: "..."}` when the caller has no personal Jira token or the
@@ -111,9 +111,10 @@ if (!Array.isArray(issues)) throw new Error(issues.error);
 context.openIssueCount = issues.length;
 ```
 
-The executor trusts `X-Workflow-User-Email` only because it is reachable exclusively
-through the authenticated Org Pulse production-workflow proxy. Direct callers do not
-have a user identity and cannot use the accessor.
+The executor verifies `X-Workflow-User-Email` with a short-lived HMAC signature created
+by the Org Pulse production-workflow proxy using the shared `CONFIG_ENCRYPTION_KEY`.
+Direct callers cannot use the accessor. `jira` is intentionally unavailable to
+`pulldata.js`, which has unrestricted outbound `rest` methods.
 
 ### Workflow Query
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -41,16 +42,17 @@ func jiraSearch(ctx context.Context, jql string, resolver PersonalJiraResolver, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPullJSONURL(credentials.Endpoint); err != nil {
-		return nil, fmt.Errorf("invalid personal Jira endpoint: %w", err)
+	endpoint, err := checkJiraURL(credentials.Endpoint)
+	if err != nil {
+		return nil, err
 	}
 
 	body, err := json.Marshal(map[string]any{"jql": jql, "maxResults": 100})
 	if err != nil {
 		return nil, fmt.Errorf("encode JQL query: %w", err)
 	}
-	endpoint := strings.TrimSuffix(strings.TrimRight(credentials.Endpoint, "/"), "/rest")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/rest/api/3/search/jql", bytes.NewReader(body))
+	baseURL := strings.TrimSuffix(strings.TrimRight(endpoint.String(), "/"), "/rest")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/rest/api/3/search/jql", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build Jira request: %w", err)
 	}
@@ -58,7 +60,14 @@ func jiraSearch(ctx context.Context, jql string, resolver PersonalJiraResolver, 
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := client.Do(req)
+	jiraClient := *client
+	jiraClient.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
+		if next.URL.Scheme != "https" || next.URL.Host != endpoint.Host {
+			return fmt.Errorf("Jira redirects must remain on the original HTTPS endpoint")
+		}
+		return nil
+	}
+	resp, err := jiraClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("query Jira: %w", err)
 	}
@@ -83,4 +92,18 @@ func jiraSearch(ctx context.Context, jql string, resolver PersonalJiraResolver, 
 		result.Issues = []map[string]any{}
 	}
 	return result.Issues, nil
+}
+
+func checkJiraURL(raw string) (*url.URL, error) {
+	if err := checkPullJSONURL(raw); err != nil {
+		return nil, fmt.Errorf("invalid personal Jira endpoint: %w", err)
+	}
+	endpoint, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid personal Jira endpoint: %w", err)
+	}
+	if endpoint.Scheme != "https" {
+		return nil, fmt.Errorf("personal Jira endpoint must use HTTPS")
+	}
+	return endpoint, nil
 }

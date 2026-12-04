@@ -66,21 +66,29 @@ func (s *MySQLStore) EnableTokenEncryption(value string) error {
 // CheckTokenEncryption verifies that encrypted workflow tokens can be read
 // before the service starts accepting workflow requests.
 func (s *MySQLStore) CheckTokenEncryption(ctx context.Context) error {
-	var value string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT token_value FROM workflow_tokens WHERE token_value LIKE ? LIMIT 1`,
-		encryptedTokenPrefix+"%").Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	for _, check := range []struct {
+		name  string
+		query string
+	}{
+		{"workflow token", `SELECT token_value FROM workflow_tokens WHERE token_value LIKE ? LIMIT 1`},
+		{"personal Jira token", `SELECT config_value FROM entity_config WHERE config_key = 'personal_jira_token' AND config_value LIKE ? LIMIT 1`},
+	} {
+		var value string
+		err := s.db.QueryRowContext(ctx, check.query, encryptedTokenPrefix+"%").Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("check encrypted %s: %w", check.name, err)
+		}
+		if s.secrets == nil {
+			return fmt.Errorf("encrypted %ss exist but CONFIG_ENCRYPTION_KEY is not set", check.name)
+		}
+		if _, err := s.decrypt(value); err != nil {
+			return fmt.Errorf("decrypt %s: %w", check.name, err)
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("check encrypted workflow tokens: %w", err)
-	}
-	if s.secrets == nil {
-		return errors.New("encrypted workflow tokens exist but CONFIG_ENCRYPTION_KEY is not set")
-	}
-	_, err = s.decryptWorkflowToken(value)
-	return err
+	return nil
 }
 
 // ResolveWorkflowToken returns a value for a workflow settings token reference.

@@ -120,10 +120,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 
 	srv := server.NewWithOptions(server.Options{
-		RequestTimeout:          cfg.RequestTimeout,
-		MaxConcurrentExecutions: cfg.MaxConcurrentExecutions,
-		AllowedOrigins:          cfg.AllowedOrigins,
-		LogClientIP:             cfg.LogClientIP,
+		RequestTimeout:             cfg.RequestTimeout,
+		MaxConcurrentExecutions:    cfg.MaxConcurrentExecutions,
+		AllowedOrigins:             cfg.AllowedOrigins,
+		LogClientIP:                cfg.LogClientIP,
+		WorkflowIdentitySigningKey: cfg.ConfigEncryptionKey,
 	}, wfStore, wfEngine, pingers...)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -49,8 +49,9 @@ type Options struct {
 	MaxConcurrentExecutions int
 	// AllowedOrigins is the CORS allowlist. A nil slice keeps the historical
 	// wildcard; an empty non-nil slice disables CORS entirely.
-	AllowedOrigins []string
-	LogClientIP    bool
+	AllowedOrigins             []string
+	LogClientIP                bool
+	WorkflowIdentitySigningKey string
 }
 
 const (
@@ -87,7 +88,7 @@ func NewWithOptions(opts Options, s WorkflowStore, e WorkflowEngine, pingers ...
 }
 
 func (s *Server) Handler() http.Handler {
-	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withWorkflowIdentity(withCORSConfig(s.opts.AllowedOrigins, s.mux)))))
+	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withWorkflowIdentity(s.opts.WorkflowIdentitySigningKey, withCORSConfig(s.opts.AllowedOrigins, s.mux)))))
 }
 
 func (s *Server) routes() {
@@ -332,10 +333,17 @@ func withRequestID(next http.Handler) http.Handler {
 	})
 }
 
-func withWorkflowIdentity(next http.Handler) http.Handler {
+func withWorkflowIdentity(signingKey string, next http.Handler) http.Handler {
+	if signingKey == "" {
+		return next
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		email := r.Header.Get(workflowidentity.HeaderEmail)
-		if email == "" {
+		timestamp := r.Header.Get(workflowidentity.HeaderTimestamp)
+		signature := r.Header.Get(workflowidentity.HeaderSignature)
+		issuedAt, err := strconv.ParseInt(timestamp, 10, 64)
+		if email == "" || err != nil || signature == "" || time.Since(time.Unix(issuedAt, 0)).Abs() > 5*time.Minute ||
+			!workflowidentity.Verify([]byte(signingKey), email, timestamp, r.Method, r.URL.Path, signature) {
 			next.ServeHTTP(w, r)
 			return
 		}

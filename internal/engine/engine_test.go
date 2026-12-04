@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -40,7 +41,7 @@ func (m mockPersonalJiraResolver) ResolvePersonalJira(_ context.Context, _ strin
 }
 
 func TestExecute_JiraSearchUsesForwardedUser(t *testing.T) {
-	jira := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, token, ok := r.BasicAuth()
 		if !ok || user != "person@example.com" || token != "jira-token" {
 			t.Fatalf("basic auth = %q, %q, %t", user, token, ok)
@@ -49,8 +50,11 @@ func TestExecute_JiraSearchUsesForwardedUser(t *testing.T) {
 	}))
 	defer jira.Close()
 
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
 	eng := New(&mockRunner{},
 		WithPullJSONAllowPrivate(true),
+		WithPullJSONRootCAs(roots),
 		WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{
 			Endpoint: jira.URL,
 			Username: "person@example.com",
@@ -69,6 +73,87 @@ func TestExecute_JiraSearchUsesForwardedUser(t *testing.T) {
 	}
 }
 
+func TestExecute_JiraSearchRejectsHTTP(t *testing.T) {
+	eng := New(&mockRunner{}, WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{
+		Endpoint: "http://jira.example.com",
+		Token:    "jira-token",
+	}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `({error: jira.search("project = OPS").error})`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["error"] != "personal Jira endpoint must use HTTPS" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchRejectsHTTPSDowngrade(t *testing.T) {
+	downgrade := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("downgrade target must not be requested")
+	}))
+	defer downgrade.Close()
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, downgrade.URL, http.StatusFound)
+	}))
+	defer jira.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
+	eng := New(&mockRunner{},
+		WithPullJSONAllowPrivate(true),
+		WithPullJSONRootCAs(roots),
+		WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{
+			Endpoint: jira.URL,
+			Token:    "jira-token",
+		}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `({error: jira.search("project = OPS").error})`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.(map[string]any)["error"].(string), "Jira redirects must remain") {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchUsesScriptDeadline(t *testing.T) {
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"issues":[]}`))
+	}))
+	defer jira.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
+	eng := New(&mockRunner{},
+		WithScriptTimeout(20*time.Millisecond),
+		WithPullJSONAllowPrivate(true),
+		WithPullJSONRootCAs(roots),
+		WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{
+			Endpoint: jira.URL,
+			Token:    "jira-token",
+		}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	start := time.Now()
+	_, err := eng.Execute(ctx, &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `({error: jira.search("project = OPS").error})`,
+	}, map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), "script exceeded time limit") {
+		t.Fatalf("Execute error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("Jira search returned after %s, want script deadline", elapsed)
+	}
+}
+
 func TestExecute_JiraSearchRequiresForwardedUser(t *testing.T) {
 	eng := New(&mockRunner{})
 	result, err := eng.Execute(context.Background(), &store.Workflow{
@@ -79,6 +164,21 @@ func TestExecute_JiraSearchRequiresForwardedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.(map[string]any)["error"] != "Jira queries require an authenticated user" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_PullDataDoesNotExposeJira(t *testing.T) {
+	eng := New(&mockRunner{})
+	result, err := eng.Execute(context.Background(), &store.Workflow{
+		InputScript:    `({})`,
+		PullDataScript: `context.jiraAvailable = typeof jira !== 'undefined'`,
+		OutputScript:   `({jiraAvailable: context.jiraAvailable})`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["jiraAvailable"] != false {
 		t.Fatalf("result = %#v", result)
 	}
 }
