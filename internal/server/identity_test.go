@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -33,11 +34,46 @@ func TestWorkflowHandlerPassesForwardedUserIdentity(t *testing.T) {
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set(workflowidentity.HeaderEmail, email)
 	req.Header.Set(workflowidentity.HeaderTimestamp, timestamp)
-	req.Header.Set(workflowidentity.HeaderSignature, workflowidentity.Sign([]byte(key), email, timestamp, req.Method, req.URL.Path))
+	req.Header.Set(workflowidentity.HeaderSignature, workflowidentity.Sign([]byte(key), email, timestamp, req.Method, req.URL.Path, req.URL.RawQuery, workflowidentity.BodyDigest(nil)))
 	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
 
 	if eng.email != email {
 		t.Fatalf("forwarded email = %q", eng.email)
+	}
+}
+
+func TestWorkflowHandlerRejectsIdentityForModifiedBody(t *testing.T) {
+	eng := &identityEngine{}
+	key := "shared-secret"
+	srv := workflowServer(t, Options{WorkflowIdentitySigningKey: key}, eng)
+	body := []byte(`{"team":"other"}`)
+	req := httptest.NewRequest(http.MethodPost, "/workflows/wf", bytes.NewReader(body))
+	email := "person@example.com"
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set(workflowidentity.HeaderEmail, email)
+	req.Header.Set(workflowidentity.HeaderTimestamp, timestamp)
+	req.Header.Set(workflowidentity.HeaderSignature, workflowidentity.Sign([]byte(key), email, timestamp, req.Method, req.URL.Path, req.URL.RawQuery, workflowidentity.BodyDigest([]byte(`{"team":"original"}`))))
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	if eng.email != "" {
+		t.Fatalf("modified body accepted identity for %q", eng.email)
+	}
+}
+
+func TestWorkflowHandlerRejectsIdentityForModifiedQuery(t *testing.T) {
+	eng := &identityEngine{}
+	key := "shared-secret"
+	srv := workflowServer(t, Options{WorkflowIdentitySigningKey: key}, eng)
+	req := httptest.NewRequest(http.MethodGet, "/workflows/wf?scope=other", nil)
+	email := "person@example.com"
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set(workflowidentity.HeaderEmail, email)
+	req.Header.Set(workflowidentity.HeaderTimestamp, timestamp)
+	req.Header.Set(workflowidentity.HeaderSignature, workflowidentity.Sign([]byte(key), email, timestamp, req.Method, req.URL.Path, "scope=original", workflowidentity.BodyDigest(nil)))
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	if eng.email != "" {
+		t.Fatalf("modified query accepted identity for %q", eng.email)
 	}
 }
 

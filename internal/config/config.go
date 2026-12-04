@@ -51,6 +51,9 @@ type Config struct {
 	// ConfigEncryptionKey decrypts referenced workflow tokens stored by the
 	// dashboard. It must match the dashboard's CONFIG_ENCRYPTION_KEY.
 	ConfigEncryptionKey string
+	// WorkflowIdentitySigningKey verifies signed caller identities from the
+	// Org Pulse production-workflow proxy.
+	WorkflowIdentitySigningKey string
 
 	// DevLake database — target for workflow SQL queries (read-only).
 	DevlakeDBHost     string
@@ -63,30 +66,31 @@ type Config struct {
 
 func Load() Config {
 	c := Config{
-		Port:                    envOr("PORT", "7070"),
-		RefreshInterval:         envDuration("REFRESH_INTERVAL_SECONDS", 60),
-		ScriptTimeout:           envDuration("SCRIPT_TIMEOUT_SECONDS", 30),
-		RequestTimeout:          envDuration("REQUEST_TIMEOUT_SECONDS", 300),
-		MaxConcurrentExecutions: envInt("MAX_CONCURRENT_EXECUTIONS", 32),
-		AllowedOrigins:          parseAllowedOrigins(envOr("CORS_ALLOWED_ORIGINS", "*")),
-		LogClientIP:             envBool("LOG_CLIENT_IP", false),
-		PullJSONBlockPrivate:    envBool("PULL_JSON_BLOCK_PRIVATE", true),
-		PullJSONCAPath:          envOr("PULL_JSON_CA_PATH", ""),
-		LogLevel:                logging.ParseLevel(envOr("LOG_LEVEL", "INFO")),
-		LogFormat:               envOr("LOG_FORMAT", "json"),
-		DashboardDBHost:         envOr("DASHBOARD_DB_HOST", "localhost"),
-		DashboardDBPort:         envOr("DASHBOARD_DB_PORT", "3306"),
-		DashboardDBUser:         envOr("DASHBOARD_DB_USER", ""),
-		DashboardDBPassword:     envOr("DASHBOARD_DB_PASSWORD", ""),
-		DashboardDBName:         envOr("DASHBOARD_DB_NAME", "dashboard"),
-		DashboardDBCAPath:       envOr("DASHBOARD_DB_CA_PATH", ""),
-		ConfigEncryptionKey:     envOr("CONFIG_ENCRYPTION_KEY", ""),
-		DevlakeDBHost:           envOr("DEVLAKE_DB_HOST", "localhost"),
-		DevlakeDBPort:           envOr("DEVLAKE_DB_PORT", "3306"),
-		DevlakeDBUser:           envOr("DEVLAKE_DB_USER", ""),
-		DevlakeDBPassword:       envOr("DEVLAKE_DB_PASSWORD", ""),
-		DevlakeDBName:           envOr("DEVLAKE_DB_NAME", "devlake"),
-		DevlakeDBCAPath:         envOr("DEVLAKE_DB_CA_PATH", ""),
+		Port:                       envOr("PORT", "7070"),
+		RefreshInterval:            envDuration("REFRESH_INTERVAL_SECONDS", 60),
+		ScriptTimeout:              envDuration("SCRIPT_TIMEOUT_SECONDS", 30),
+		RequestTimeout:             envDuration("REQUEST_TIMEOUT_SECONDS", 300),
+		MaxConcurrentExecutions:    envInt("MAX_CONCURRENT_EXECUTIONS", 32),
+		AllowedOrigins:             parseAllowedOrigins(envOr("CORS_ALLOWED_ORIGINS", "*")),
+		LogClientIP:                envBool("LOG_CLIENT_IP", false),
+		PullJSONBlockPrivate:       envBool("PULL_JSON_BLOCK_PRIVATE", true),
+		PullJSONCAPath:             envOr("PULL_JSON_CA_PATH", ""),
+		LogLevel:                   logging.ParseLevel(envOr("LOG_LEVEL", "INFO")),
+		LogFormat:                  envOr("LOG_FORMAT", "json"),
+		DashboardDBHost:            envOr("DASHBOARD_DB_HOST", "localhost"),
+		DashboardDBPort:            envOr("DASHBOARD_DB_PORT", "3306"),
+		DashboardDBUser:            envOr("DASHBOARD_DB_USER", ""),
+		DashboardDBPassword:        envOr("DASHBOARD_DB_PASSWORD", ""),
+		DashboardDBName:            envOr("DASHBOARD_DB_NAME", "dashboard"),
+		DashboardDBCAPath:          envOr("DASHBOARD_DB_CA_PATH", ""),
+		ConfigEncryptionKey:        envOr("CONFIG_ENCRYPTION_KEY", ""),
+		WorkflowIdentitySigningKey: envOr("WORKFLOW_IDENTITY_SIGNING_KEY", ""),
+		DevlakeDBHost:              envOr("DEVLAKE_DB_HOST", "localhost"),
+		DevlakeDBPort:              envOr("DEVLAKE_DB_PORT", "3306"),
+		DevlakeDBUser:              envOr("DEVLAKE_DB_USER", ""),
+		DevlakeDBPassword:          envOr("DEVLAKE_DB_PASSWORD", ""),
+		DevlakeDBName:              envOr("DEVLAKE_DB_NAME", "devlake"),
+		DevlakeDBCAPath:            envOr("DEVLAKE_DB_CA_PATH", ""),
 	}
 	return c
 }

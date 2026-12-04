@@ -111,10 +111,22 @@ if (!Array.isArray(issues)) throw new Error(issues.error);
 context.openIssueCount = issues.length;
 ```
 
-The executor verifies `X-Workflow-User-Email` with a short-lived HMAC signature created
-by the Org Pulse production-workflow proxy using the shared `CONFIG_ENCRYPTION_KEY`.
-Direct callers cannot use the accessor. `jira` is intentionally unavailable to
-`pulldata.js`, which has unrestricted outbound `rest` methods.
+The executor verifies the assertion below before resolving a personal token:
+
+| Header | Value |
+|---|---|
+| `X-Workflow-User-Email` | Authenticated caller email |
+| `X-Workflow-User-Timestamp` | Unix seconds, accepted for at most five minutes |
+| `X-Workflow-User-Signature` | Lowercase hex HMAC-SHA256 |
+
+The HMAC input joins these values with newline characters: email, timestamp, HTTP
+method, upstream path (`/workflows/{name}`), exact raw query string, and lowercase
+hex SHA-256 of the request body. The proxy and executor use
+`WORKFLOW_IDENTITY_SIGNING_KEY`; it falls back to `CONFIG_ENCRYPTION_KEY` for
+compatibility. Roll out the executor before enabling the proxy with a dedicated key.
+Invalid or missing assertions do not establish a user identity. `jira` is
+intentionally unavailable to `pulldata.js`, which has unrestricted outbound `rest`
+methods.
 
 ### Workflow Query
 
