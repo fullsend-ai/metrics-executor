@@ -12,7 +12,9 @@ conventions and structure.
    `CLAUDE.md`, `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
    `.gitignore`, `.golangci.yml`, `env.example`, `go.mod`/`go.sum`, `Makefile`,
    `Containerfile`, `compose-dev.yaml`, `.gitlab-ci.yml`. Code goes
-   in `cmd/`, `internal/`; docs go in `docs/`.
+   in `cmd/`, `internal/`; docs go in `docs/`. The GitHub-only fullsend install lives in
+   `.github/` and `.fullsend/`; these are not stray files (see
+   [Syncing GitHub with GitLab](#syncing-github-with-gitlab)).
 3. **Prefer editing over creating** — edit existing files rather than creating new ones.
 4. **Prefer Grep/Glob over shell find/grep** when searching.
 
@@ -92,3 +94,31 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
 - Work happens on a feature branch, never directly on `main`.
 - Branch naming: `<type>/<short-description>` (matches commit types).
 - Use `glab` for MR operations (GitLab repo), not `gh`.
+
+## Syncing GitHub with GitLab
+
+GitLab `main` is the primary branch. GitHub `main` is periodically synced to match it.
+GitHub also carries the fullsend install, which does not exist on GitLab. A full-tree sync
+deletes it, and then pull requests opened on GitHub get no fullsend review and no warning.
+
+These GitHub-only paths must survive every sync:
+
+- `.github/workflows/fullsend.yaml`
+- `.github/workflows/fullsend-fork-pr.yaml`
+- `.github/workflows/prioritize.yml`
+- `.fullsend/` (including `.fullsend/config.yaml`)
+
+When preparing a sync PR on GitHub:
+
+1. Keep the paths above in the sync branch. Do not delete them or replace them with the
+   GitLab tree.
+2. Before merging, check that the sync PR deletes none of them. Run this from the sync
+   branch, with `origin` pointing at GitHub (use the GitHub remote's name if it differs):
+
+   ```sh
+   git diff --name-status origin/main...HEAD -- .github .fullsend | grep '^D'
+   ```
+
+   The check passes when this prints nothing. If it prints any line, restore those files
+   before merging.
+3. State in the sync PR description that the fullsend files were kept.
