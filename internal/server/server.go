@@ -341,9 +341,17 @@ func withWorkflowIdentity(signingKey string, next http.Handler) http.Handler {
 		email := r.Header.Get(workflowidentity.HeaderEmail)
 		timestamp := r.Header.Get(workflowidentity.HeaderTimestamp)
 		signature := r.Header.Get(workflowidentity.HeaderSignature)
+		if email == "" || timestamp == "" || signature == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
+		if err == nil {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		issuedAt, err := strconv.ParseInt(timestamp, 10, 64)
-		if email == "" || err != nil || signature == "" || time.Since(time.Unix(issuedAt, 0)).Abs() > 5*time.Minute ||
-			!workflowidentity.Verify([]byte(signingKey), email, timestamp, r.Method, r.URL.Path, signature) {
+		if err != nil || time.Since(time.Unix(issuedAt, 0)).Abs() > 5*time.Minute ||
+			!workflowidentity.Verify([]byte(signingKey), email, timestamp, r.Method, r.URL.Path, r.URL.RawQuery, workflowidentity.BodyDigest(body), signature) {
 			next.ServeHTTP(w, r)
 			return
 		}

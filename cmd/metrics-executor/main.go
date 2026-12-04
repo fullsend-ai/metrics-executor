@@ -51,6 +51,14 @@ func main() {
 // run returns instead of calling os.Exit so that deferred cleanup (cache
 // refresher, database pools) always executes.
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	identitySigningKey := cfg.WorkflowIdentitySigningKey
+	if identitySigningKey == "" {
+		identitySigningKey = cfg.ConfigEncryptionKey
+	}
+	if identitySigningKey == "" {
+		logger.Warn("WORKFLOW_IDENTITY_SIGNING_KEY is not set: user-scoped Jira access is disabled")
+	}
+
 	var (
 		wfStore  server.WorkflowStore
 		wfEngine server.WorkflowEngine
@@ -124,7 +132,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		MaxConcurrentExecutions:    cfg.MaxConcurrentExecutions,
 		AllowedOrigins:             cfg.AllowedOrigins,
 		LogClientIP:                cfg.LogClientIP,
-		WorkflowIdentitySigningKey: cfg.ConfigEncryptionKey,
+		WorkflowIdentitySigningKey: identitySigningKey,
 	}, wfStore, wfEngine, pingers...)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
