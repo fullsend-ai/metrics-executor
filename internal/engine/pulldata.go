@@ -65,11 +65,8 @@ func clonePullDataValue(value any) any {
 }
 
 func runPullDataScript(ctx context.Context, script string, input map[string]any, wfName string, timeout time.Duration, tokens WorkflowTokenResolver, client *http.Client) (map[string]any, error) {
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	ctx, cancel := scriptContext(ctx, timeout)
+	defer cancel()
 	logger := logging.FromContext(ctx)
 	vm := goja.New()
 	if err := setupConsole(vm, ctx, logger, wfName, "pull_data"); err != nil {
@@ -88,7 +85,7 @@ func runPullDataScript(ctx context.Context, script string, input map[string]any,
 	if err := vm.Set("rest", restAPI(vm, ctx, client)); err != nil {
 		return nil, err
 	}
-	if _, err := runScript(ctx, vm, script, 0); err != nil {
+	if _, err := runScriptWithContext(ctx, vm, script, timeout); err != nil {
 		return nil, err
 	}
 	return data, nil

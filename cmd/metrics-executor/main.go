@@ -108,7 +108,8 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			engine.WithScriptTimeout(cfg.ScriptTimeout),
 			engine.WithPullJSONAllowPrivate(!cfg.PullJSONBlockPrivate),
 			engine.WithPullJSONRootCAs(pullJSONRootCAs),
-			engine.WithWorkflowTokenResolver(workflowStore))
+			engine.WithWorkflowTokenResolver(workflowStore),
+			engine.WithPersonalJiraResolver(workflowStore))
 		logger.Info("script timeout", "timeout", cfg.ScriptTimeout)
 
 		if devlakeDB == dashDB {
@@ -119,10 +120,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 
 	srv := server.NewWithOptions(server.Options{
-		RequestTimeout:          cfg.RequestTimeout,
-		MaxConcurrentExecutions: cfg.MaxConcurrentExecutions,
-		AllowedOrigins:          cfg.AllowedOrigins,
-		LogClientIP:             cfg.LogClientIP,
+		RequestTimeout:             cfg.RequestTimeout,
+		MaxConcurrentExecutions:    cfg.MaxConcurrentExecutions,
+		AllowedOrigins:             cfg.AllowedOrigins,
+		LogClientIP:                cfg.LogClientIP,
+		WorkflowIdentitySigningKey: cfg.ConfigEncryptionKey,
 	}, wfStore, wfEngine, pingers...)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
