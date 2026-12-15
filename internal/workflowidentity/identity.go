@@ -29,7 +29,7 @@ func FromContext(ctx context.Context) (User, bool) {
 	return user, ok
 }
 
-func Sign(key []byte, email, timestamp, method, path string) string {
+func Sign(key []byte, email, timestamp, method, path, rawQuery string, body []byte) string {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(email))
 	_, _ = mac.Write([]byte{'\n'})
@@ -38,11 +38,16 @@ func Sign(key []byte, email, timestamp, method, path string) string {
 	_, _ = mac.Write([]byte(method))
 	_, _ = mac.Write([]byte{'\n'})
 	_, _ = mac.Write([]byte(path))
+	_, _ = mac.Write([]byte{'\n'})
+	_, _ = mac.Write([]byte(rawQuery))
+	_, _ = mac.Write([]byte{'\n'})
+	digest := sha256.Sum256(body)
+	_, _ = mac.Write([]byte(hex.EncodeToString(digest[:])))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func Verify(key []byte, email, timestamp, method, path, signature string) bool {
-	expected, err := hex.DecodeString(Sign(key, email, timestamp, method, path))
+func Verify(key []byte, email, timestamp, method, path, rawQuery string, body []byte, signature string) bool {
+	expected, err := hex.DecodeString(Sign(key, email, timestamp, method, path, rawQuery, body))
 	if err != nil {
 		return false
 	}

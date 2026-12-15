@@ -105,6 +105,10 @@ database and is never exposed to JavaScript. The method returns an issue array (
 100 results), or `{error: "..."}` when the caller has no personal Jira token or the
 request fails.
 
+`jira.searchComplete(jql)` requests the fields used by RFE Journey and follows up to
+10 Jira pages. It returns `{issues: [...], complete: true|false}`, or `{error: "..."}`.
+An incomplete response must not be interpreted as proof that an issue is absent.
+
 ```javascript
 var issues = jira.search('project = OPS AND statusCategory != Done');
 if (!Array.isArray(issues)) throw new Error(issues.error);
