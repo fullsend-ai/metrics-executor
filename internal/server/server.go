@@ -88,7 +88,7 @@ func NewWithOptions(opts Options, s WorkflowStore, e WorkflowEngine, pingers ...
 }
 
 func (s *Server) Handler() http.Handler {
-	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withWorkflowIdentity(s.opts.WorkflowIdentitySigningKey, withCORSConfig(s.opts.AllowedOrigins, s.mux)))))
+	return withRequestID(withSecurityHeaders(withLoggingConfig(s.opts, withCORSConfig(s.opts.AllowedOrigins, s.mux))))
 }
 
 func (s *Server) routes() {
@@ -128,10 +128,8 @@ func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkflow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	logger := logging.FromContext(ctx)
 	w.Header().Set("Cache-Control", "no-store")
 
-	name := r.PathValue("name")
 	requestID := logging.RequestIDFromContext(ctx)
 
 	if s.store == nil || s.engine == nil {
@@ -150,6 +148,15 @@ func (s *Server) handleWorkflow(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	withWorkflowIdentity(s.opts.WorkflowIdentitySigningKey, http.HandlerFunc(s.handleAdmittedWorkflow)).ServeHTTP(w, r)
+}
+
+func (s *Server) handleAdmittedWorkflow(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	logger := logging.FromContext(ctx)
+	name := r.PathValue("name")
+	requestID := logging.RequestIDFromContext(ctx)
 
 	if s.opts.RequestTimeout > 0 {
 		var cancel context.CancelFunc
@@ -342,8 +349,25 @@ func withWorkflowIdentity(signingKey string, next http.Handler) http.Handler {
 		timestamp := r.Header.Get(workflowidentity.HeaderTimestamp)
 		signature := r.Header.Get(workflowidentity.HeaderSignature)
 		issuedAt, err := strconv.ParseInt(timestamp, 10, 64)
-		if email == "" || err != nil || signature == "" || time.Since(time.Unix(issuedAt, 0)).Abs() > 5*time.Minute ||
-			!workflowidentity.Verify([]byte(signingKey), email, timestamp, r.Method, r.URL.Path, signature) {
+		if email == "" || err != nil || signature == "" || time.Since(time.Unix(issuedAt, 0)).Abs() > 5*time.Minute {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var body []byte
+		if r.Body != nil {
+			var readErr error
+			body, readErr = io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
+			if readErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+				return
+			}
+			if len(body) > MaxRequestBodyBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		if !workflowidentity.Verify([]byte(signingKey), email, timestamp, r.Method, r.URL.Path, r.URL.RawQuery, body, signature) {
 			next.ServeHTTP(w, r)
 			return
 		}

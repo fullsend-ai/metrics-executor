@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,16 @@ type mockPersonalJiraResolver struct {
 }
 
 func (m mockPersonalJiraResolver) ResolvePersonalJira(_ context.Context, _ string) (store.PersonalJiraCredentials, error) {
+	return m.credentials, nil
+}
+
+type countingJiraResolver struct {
+	credentials store.PersonalJiraCredentials
+	calls       atomic.Int32
+}
+
+func (m *countingJiraResolver) ResolvePersonalJira(_ context.Context, _ string) (store.PersonalJiraCredentials, error) {
+	m.calls.Add(1)
 	return m.credentials, nil
 }
 
@@ -165,6 +177,165 @@ func TestExecute_JiraSearchRequiresForwardedUser(t *testing.T) {
 	}
 	if result.(map[string]any)["error"] != "Jira queries require an authenticated user" {
 		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchCompleteInOutput(t *testing.T) {
+	calls := 0
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body["fields"].([]any)) == 0 {
+			t.Error("missing requested fields")
+		}
+		calls++
+		if body["nextPageToken"] == nil {
+			_, _ = w.Write([]byte(`{"issues":[{"key":"OPS-1"}],"nextPageToken":"next","isLast":false}`))
+		} else {
+			_, _ = w.Write([]byte(`{"issues":[{"key":"OPS-2"}],"isLast":true}`))
+		}
+	}))
+	defer jira.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
+	resolver := &countingJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL, Username: "person@example.com", Token: "jira-token"}}
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots), WithPersonalJiraResolver(resolver))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `jira.searchComplete("project = OPS")`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(map[string]any)
+	if got["complete"] != true || len(got["issues"].([]map[string]any)) != 2 {
+		t.Fatalf("result = %#v", got)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+	if got := resolver.calls.Load(); got != 1 {
+		t.Fatalf("credential resolutions = %d, want 1", got)
+	}
+}
+
+func TestExecute_JiraSearchCompleteRequiresIdentity(t *testing.T) {
+	eng := New(&mockRunner{})
+	result, err := eng.Execute(context.Background(), &store.Workflow{
+		InputScript:  `({})`,
+		OutputScript: `jira.searchComplete("project = OPS")`,
+	}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["error"] != "Jira queries require an authenticated user" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchCompleteReportsUnconfirmedEnd(t *testing.T) {
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"issues":[]}`))
+	}))
+	defer jira.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots), WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{InputScript: `({})`, OutputScript: `jira.searchComplete("project = OPS")`}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["complete"] != false {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestExecute_JiraSearchCompleteStopsAtMalformedPage(t *testing.T) {
+	for _, malformed := range []string{`{"nextPageToken":"next"}`, `{"issues":null,"nextPageToken":"next"}`} {
+		t.Run(malformed, func(t *testing.T) {
+			calls := 0
+			jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					_, _ = w.Write([]byte(malformed))
+				} else {
+					_, _ = w.Write([]byte(`{"issues":[],"isLast":true}`))
+				}
+			}))
+			defer jira.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(jira.Certificate())
+			eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots), WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL}}))
+			ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+			result, err := eng.Execute(ctx, &store.Workflow{InputScript: `({})`, OutputScript: `jira.searchComplete("project = OPS")`}, map[string]any{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || result.(map[string]any)["complete"] != false {
+				t.Fatalf("calls = %d, result = %#v", calls, result)
+			}
+		})
+	}
+}
+
+func TestExecute_JiraSearchCompleteStopsAtPageLimit(t *testing.T) {
+	calls := 0
+	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"issues":[{"key":"OPS-1"}],"nextPageToken":"more","isLast":false}`))
+	}))
+	defer jira.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(jira.Certificate())
+	eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots), WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL}}))
+	ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+	result, err := eng.Execute(ctx, &store.Workflow{InputScript: `({})`, OutputScript: `jira.searchComplete("project = OPS")`}, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != jiraSearchMaxPages || result.(map[string]any)["complete"] != false {
+		t.Fatalf("calls = %d, result = %#v", calls, result)
+	}
+}
+
+func TestJiraSearchCompleteLimitsTotalResponseBytes(t *testing.T) {
+	first := `{"issues":[{"key":"OPS-1"}],"nextPageToken":"next","isLast":false}`
+	last := `{"issues":[{"key":"OPS-2"}],"isLast":true}`
+	for _, tc := range []struct {
+		name         string
+		limit        int
+		wantComplete bool
+		wantError    bool
+	}{
+		{"exact budget", len(first) + len(last), true, false},
+		{"exceeded across pages", len(first) + len(last) - 1, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					_, _ = w.Write([]byte(first))
+				} else {
+					_, _ = w.Write([]byte(last))
+				}
+			}))
+			defer jira.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(jira.Certificate())
+			resolver := mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL}}
+			eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots))
+			ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+			issues, complete, err := jiraSearchAllWithLimit(ctx, "project = OPS", resolver, eng.puller.client, tc.limit)
+			if complete != tc.wantComplete || (err != nil) != tc.wantError || calls != 2 {
+				t.Fatalf("issues=%v complete=%v calls=%d err=%v", issues, complete, calls, err)
+			}
+		})
 	}
 }
 

@@ -105,6 +105,11 @@ database and is never exposed to JavaScript. The method returns an issue array (
 100 results), or `{error: "..."}` when the caller has no personal Jira token or the
 request fails.
 
+`jira.searchComplete(jql)` requests the fields used by RFE Journey and follows up to
+10 Jira pages with a 20 MiB combined response-body limit. It returns `{issues: [...],
+complete: true|false}`, or `{error: "..."}` when the limit is exceeded or a request fails.
+An incomplete response must not be interpreted as proof that an issue is absent.
+
 ```javascript
 var issues = jira.search('project = OPS AND statusCategory != Done');
 if (!Array.isArray(issues)) throw new Error(issues.error);
@@ -113,6 +118,12 @@ context.openIssueCount = issues.length;
 
 The executor verifies `X-Workflow-User-Email` with a short-lived HMAC signature created
 by the Org Pulse production-workflow proxy using the shared `CONFIG_ENCRYPTION_KEY`.
+The signed message joins email, timestamp, HTTP method, request path, raw query string,
+and the lowercase hexadecimal SHA-256 digest of the request body with newline separators.
+Callers using the earlier path-only signature must be updated in coordination; an invalid
+signature does not grant a user identity, and Jira access then requires authentication.
+For workflow requests, signature verification reads the body within the workflow
+concurrency limit and enforces the request-body size limit.
 Direct callers cannot use the accessor. `jira` is intentionally unavailable to
 `pulldata.js`, which has unrestricted outbound `rest` methods.
 
