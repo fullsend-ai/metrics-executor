@@ -240,6 +240,34 @@ func TestExecute_JiraSearchCompleteReportsUnconfirmedEnd(t *testing.T) {
 	}
 }
 
+func TestExecute_JiraSearchCompleteStopsAtMalformedPage(t *testing.T) {
+	for _, malformed := range []string{`{"nextPageToken":"next"}`, `{"issues":null,"nextPageToken":"next"}`} {
+		t.Run(malformed, func(t *testing.T) {
+			calls := 0
+			jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					_, _ = w.Write([]byte(malformed))
+				} else {
+					_, _ = w.Write([]byte(`{"issues":[],"isLast":true}`))
+				}
+			}))
+			defer jira.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(jira.Certificate())
+			eng := New(&mockRunner{}, WithPullJSONAllowPrivate(true), WithPullJSONRootCAs(roots), WithPersonalJiraResolver(mockPersonalJiraResolver{credentials: store.PersonalJiraCredentials{Endpoint: jira.URL}}))
+			ctx := workflowidentity.WithUser(context.Background(), workflowidentity.User{Email: "person@example.com"})
+			result, err := eng.Execute(ctx, &store.Workflow{InputScript: `({})`, OutputScript: `jira.searchComplete("project = OPS")`}, map[string]any{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || result.(map[string]any)["complete"] != false {
+				t.Fatalf("calls = %d, result = %#v", calls, result)
+			}
+		})
+	}
+}
+
 func TestExecute_JiraSearchCompleteStopsAtPageLimit(t *testing.T) {
 	calls := 0
 	jira := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

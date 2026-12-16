@@ -45,6 +45,7 @@ type jiraSearchResult struct {
 	issues   []map[string]any
 	next     string
 	complete bool
+	valid    bool
 }
 
 func jiraSearchAll(ctx context.Context, jql string, resolver PersonalJiraResolver, client *http.Client) ([]map[string]any, bool, error) {
@@ -54,6 +55,9 @@ func jiraSearchAll(ctx context.Context, jql string, resolver PersonalJiraResolve
 		page, err := jiraSearchPage(ctx, jql, resolver, client, true, token)
 		if err != nil {
 			return nil, false, err
+		}
+		if !page.valid {
+			return issues, false, nil
 		}
 		issues = append(issues, page.issues...)
 		if page.next == "" {
@@ -141,7 +145,7 @@ func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolv
 	if result.Issues == nil {
 		result.Issues = []map[string]any{}
 	}
-	return jiraSearchResult{issues: result.Issues, next: result.NextPageToken, complete: complete}, nil
+	return jiraSearchResult{issues: result.Issues, next: result.NextPageToken, complete: complete, valid: hasIssues}, nil
 }
 
 func checkJiraURL(raw string) (*url.URL, error) {

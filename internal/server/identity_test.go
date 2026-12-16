@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fullsend-ai/metrics-executor/internal/store"
@@ -59,6 +61,41 @@ func TestWorkflowIdentityBindsBodyAndQuery(t *testing.T) {
 				t.Fatal("handler not called")
 			}
 		})
+	}
+}
+
+func TestWorkflowIdentityBodyErrorsUseJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       io.Reader
+		wantStatus int
+		wantError  string
+	}{
+		{"unreadable", iotest.ErrReader(io.ErrUnexpectedEOF), http.StatusBadRequest, "invalid request body"},
+		{"oversized", strings.NewReader(strings.Repeat("x", MaxRequestBodyBytes+1)), http.StatusRequestEntityTooLarge, "request body too large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := withWorkflowIdentity("secret", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected handler call") }))
+			req := httptest.NewRequest(http.MethodPost, "/workflows/wf", tc.body)
+			req.Header.Set(workflowidentity.HeaderEmail, "person@example.com")
+			req.Header.Set(workflowidentity.HeaderTimestamp, strconv.FormatInt(time.Now().Unix(), 10))
+			req.Header.Set(workflowidentity.HeaderSignature, "present")
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, req)
+			if response.Code != tc.wantStatus || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") || !strings.Contains(response.Body.String(), tc.wantError) {
+				t.Fatalf("status=%d content-type=%q body=%q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
+	}
+}
+
+func TestWorkflowIdentitySkipsBodyForUnsignedRequests(t *testing.T) {
+	called := false
+	h := withWorkflowIdentity("secret", http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { called = true }))
+	req := httptest.NewRequest(http.MethodPost, "/health/live", iotest.ErrReader(io.ErrUnexpectedEOF))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if !called {
+		t.Fatal("unsigned request did not reach handler")
 	}
 }
 

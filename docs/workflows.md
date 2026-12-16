@@ -117,6 +117,10 @@ context.openIssueCount = issues.length;
 
 The executor verifies `X-Workflow-User-Email` with a short-lived HMAC signature created
 by the Org Pulse production-workflow proxy using the shared `CONFIG_ENCRYPTION_KEY`.
+The signed message joins email, timestamp, HTTP method, request path, raw query string,
+and the lowercase hexadecimal SHA-256 digest of the request body with newline separators.
+Callers using the earlier path-only signature must be updated in coordination; an invalid
+signature does not grant a user identity, and Jira access then requires authentication.
 Direct callers cannot use the accessor. `jira` is intentionally unavailable to
 `pulldata.js`, which has unrestricted outbound `rest` methods.
 
