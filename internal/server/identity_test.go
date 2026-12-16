@@ -99,6 +99,61 @@ func TestWorkflowIdentitySkipsBodyForUnsignedRequests(t *testing.T) {
 	}
 }
 
+type blockingIdentityBody struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (body *blockingIdentityBody) Read(_ []byte) (int, error) {
+	close(body.started)
+	<-body.release
+	return 0, io.EOF
+}
+
+func TestWorkflowIdentityBodyReadRespectsConcurrencyLimit(t *testing.T) {
+	srv := workflowServer(t, Options{WorkflowIdentitySigningKey: "secret", MaxConcurrentExecutions: 1}, &mockEngine{})
+	body := &blockingIdentityBody{started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	defer func() {
+		close(body.release)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("first request did not finish")
+		}
+	}()
+	req := httptest.NewRequest(http.MethodPost, "/workflows/wf", body)
+	req.Header.Set(workflowidentity.HeaderEmail, "person@example.com")
+	req.Header.Set(workflowidentity.HeaderTimestamp, strconv.FormatInt(time.Now().Unix(), 10))
+	req.Header.Set(workflowidentity.HeaderSignature, "invalid")
+	go func() { srv.Handler().ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+	select {
+	case <-body.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first body read did not start")
+	}
+	second := httptest.NewRequest(http.MethodPost, "/workflows/wf", iotest.ErrReader(io.ErrUnexpectedEOF))
+	second.Header = req.Header.Clone()
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, second)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("saturated request status = %d, want 503", response.Code)
+	}
+}
+
+func TestWorkflowIdentityIsNotAppliedToHealth(t *testing.T) {
+	srv := NewWithOptions(Options{WorkflowIdentitySigningKey: "secret"}, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/health/live", iotest.ErrReader(io.ErrUnexpectedEOF))
+	req.Header.Set(workflowidentity.HeaderEmail, "person@example.com")
+	req.Header.Set(workflowidentity.HeaderTimestamp, strconv.FormatInt(time.Now().Unix(), 10))
+	req.Header.Set(workflowidentity.HeaderSignature, "invalid")
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", response.Code)
+	}
+}
+
 type identityEngine struct {
 	email string
 }

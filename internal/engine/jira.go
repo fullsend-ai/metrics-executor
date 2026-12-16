@@ -35,7 +35,11 @@ func jiraAPI(vm *goja.Runtime, ctx context.Context, resolver PersonalJiraResolve
 }
 
 func jiraSearch(ctx context.Context, jql string, resolver PersonalJiraResolver, client *http.Client) ([]map[string]any, error) {
-	page, err := jiraSearchPage(ctx, jql, resolver, client, false, "")
+	target, err := resolveJiraSearchTarget(ctx, jql, resolver)
+	if err != nil {
+		return nil, err
+	}
+	page, err := jiraSearchPage(ctx, jql, target, client, false, "", pullJSONMaxBytes)
 	return page.issues, err
 }
 
@@ -46,16 +50,36 @@ type jiraSearchResult struct {
 	next     string
 	complete bool
 	valid    bool
+	bytes    int
+}
+
+type jiraSearchTarget struct {
+	endpoint *url.URL
+	username string
+	token    string
 }
 
 func jiraSearchAll(ctx context.Context, jql string, resolver PersonalJiraResolver, client *http.Client) ([]map[string]any, bool, error) {
+	return jiraSearchAllWithLimit(ctx, jql, resolver, client, pullJSONMaxBytes)
+}
+
+func jiraSearchAllWithLimit(ctx context.Context, jql string, resolver PersonalJiraResolver, client *http.Client, maxBytes int) ([]map[string]any, bool, error) {
+	target, err := resolveJiraSearchTarget(ctx, jql, resolver)
+	if err != nil {
+		return nil, false, err
+	}
 	issues := []map[string]any{}
 	token := ""
+	remaining := maxBytes
 	for range jiraSearchMaxPages {
-		page, err := jiraSearchPage(ctx, jql, resolver, client, true, token)
+		if remaining <= 0 {
+			return issues, false, nil
+		}
+		page, err := jiraSearchPage(ctx, jql, target, client, true, token, remaining)
 		if err != nil {
 			return nil, false, err
 		}
+		remaining -= page.bytes
 		if !page.valid {
 			return issues, false, nil
 		}
@@ -68,8 +92,8 @@ func jiraSearchAll(ctx context.Context, jql string, resolver PersonalJiraResolve
 	return issues, false, nil
 }
 
-func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolver, client *http.Client, journeyFields bool, pageToken string) (jiraSearchResult, error) {
-	var empty jiraSearchResult
+func resolveJiraSearchTarget(ctx context.Context, jql string, resolver PersonalJiraResolver) (jiraSearchTarget, error) {
+	var empty jiraSearchTarget
 	if jql == "" {
 		return empty, fmt.Errorf("JQL query is required")
 	}
@@ -88,6 +112,11 @@ func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolv
 	if err != nil {
 		return empty, err
 	}
+	return jiraSearchTarget{endpoint: endpoint, username: credentials.Username, token: credentials.Token}, nil
+}
+
+func jiraSearchPage(ctx context.Context, jql string, target jiraSearchTarget, client *http.Client, journeyFields bool, pageToken string, maxBytes int) (jiraSearchResult, error) {
+	var empty jiraSearchResult
 
 	query := map[string]any{"jql": jql, "maxResults": 100}
 	if pageToken != "" {
@@ -100,18 +129,18 @@ func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolv
 	if err != nil {
 		return empty, fmt.Errorf("encode JQL query: %w", err)
 	}
-	baseURL := strings.TrimSuffix(strings.TrimRight(endpoint.String(), "/"), "/rest")
+	baseURL := strings.TrimSuffix(strings.TrimRight(target.endpoint.String(), "/"), "/rest")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/rest/api/3/search/jql", bytes.NewReader(body))
 	if err != nil {
 		return empty, fmt.Errorf("build Jira request: %w", err)
 	}
-	req.SetBasicAuth(credentials.Username, credentials.Token)
+	req.SetBasicAuth(target.username, target.token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 
 	jiraClient := *client
 	jiraClient.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
-		if next.URL.Scheme != "https" || next.URL.Host != endpoint.Host {
+		if next.URL.Scheme != "https" || next.URL.Host != target.endpoint.Host {
 			return fmt.Errorf("Jira redirects must remain on the original HTTPS endpoint")
 		}
 		return nil
@@ -121,12 +150,12 @@ func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolv
 		return empty, fmt.Errorf("query Jira: %w", err)
 	}
 	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, pullJSONMaxBytes+1))
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		return empty, fmt.Errorf("read Jira response: %w", err)
 	}
-	if len(responseBody) > pullJSONMaxBytes {
-		return empty, fmt.Errorf("Jira response exceeds %d bytes", pullJSONMaxBytes)
+	if len(responseBody) > maxBytes {
+		return empty, fmt.Errorf("Jira response exceeds %d bytes", maxBytes)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return empty, fmt.Errorf("Jira search returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
@@ -145,7 +174,7 @@ func jiraSearchPage(ctx context.Context, jql string, resolver PersonalJiraResolv
 	if result.Issues == nil {
 		result.Issues = []map[string]any{}
 	}
-	return jiraSearchResult{issues: result.Issues, next: result.NextPageToken, complete: complete, valid: hasIssues}, nil
+	return jiraSearchResult{issues: result.Issues, next: result.NextPageToken, complete: complete, valid: hasIssues, bytes: len(responseBody)}, nil
 }
 
 func checkJiraURL(raw string) (*url.URL, error) {
