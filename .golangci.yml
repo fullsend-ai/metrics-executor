@@ -22,6 +22,11 @@ linters:
       - linters:
           - staticcheck
         text: "^QF"
+      # "Jira" is a proper noun, and these errors reach workflow authors.
+      - linters:
+          - staticcheck
+        text: "^ST1005"
+        source: '"Jira '
 
 formatters:
   enable:
