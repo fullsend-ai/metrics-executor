@@ -1,0 +1,24 @@
+# Same settings as fullsend-ai/fullsend/.codecov.yml. Lives in .github/
+# because AGENTS.md keeps the repository root to project files.
+codecov:
+  require_ci_to_pass: true
+
+coverage:
+  precision: 2
+  round: down
+  range: "60...80"
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+    patch:
+      default:
+        # Target 80%. threshold 5% => codecov/patch PASSES at >= 75%.
+        target: 80%
+        threshold: 5%
+
+comment:
+  layout: "reach,diff,flags,files,footer"
+  behavior: default
+  require_changes: false
