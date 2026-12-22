@@ -275,8 +275,14 @@ func TestPullJSONRootCAs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PullJSONRootCAs: %v", err)
 	}
-	if pool == nil || len(pool.Subjects()) == 0 {
-		t.Fatal("expected custom CA pool")
+	block, _ := pem.Decode(cert)
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pool starts from the system roots, so check it trusts this CA.
+	if _, err := ca.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		t.Fatalf("custom CA not in pool: %v", err)
 	}
 }
 

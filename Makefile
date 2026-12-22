@@ -6,6 +6,7 @@ IMAGE   := quay.io/dprod/devlake-workflows
 TAG     ?= latest
 GO      := go
 GOFLAGS ?=
+TESTFLAGS ?=
 GOLANGCI_LINT ?= golangci-lint
 
 PORT ?= 7070
@@ -16,7 +17,7 @@ build: ## Build the binary
 	$(GO) build $(GOFLAGS) -buildvcs=false -o $(BINARY) ./cmd/metrics-executor/
 
 test: ## Run all tests (mock DB, no real database needed)
-	$(GO) test ./... -race -count=1
+	$(GO) test ./... -race -count=1 $(TESTFLAGS)
 
 vet: ## Run go vet
 	$(GO) vet ./...

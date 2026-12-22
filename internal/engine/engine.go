@@ -263,15 +263,6 @@ func runOutputTransform(ctx context.Context, script string, input map[string]any
 	return val.Export(), nil
 }
 
-// runScript executes script on vm and interrupts it when timeout elapses or ctx
-// is cancelled. goja can only interrupt JavaScript code, not native built-ins
-// such as a single long-running regular expression match.
-func runScript(ctx context.Context, vm *goja.Runtime, script string, timeout time.Duration) (goja.Value, error) {
-	ctx, cancel := scriptContext(ctx, timeout)
-	defer cancel()
-	return runScriptWithContext(ctx, vm, script, timeout)
-}
-
 func scriptContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout <= 0 {
 		return ctx, func() {}
@@ -279,6 +270,9 @@ func scriptContext(ctx context.Context, timeout time.Duration) (context.Context,
 	return context.WithTimeout(ctx, timeout)
 }
 
+// runScriptWithContext executes script on vm and interrupts it when ctx is
+// done. goja can only interrupt JavaScript code, not native built-ins such as
+// a single long-running regular expression match.
 func runScriptWithContext(ctx context.Context, vm *goja.Runtime, script string, timeout time.Duration) (goja.Value, error) {
 	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stop()
